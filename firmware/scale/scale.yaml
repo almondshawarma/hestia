@@ -1,0 +1,88 @@
+# Hestia : bathroom scale bridge. Xiaomi body-composition scale -> ESP32 (passive BLE) -> MQTT.
+#
+# Default: Xiaomi Body Composition Scale S400 (MJTZC01YM), what US stores sell in 2026. It
+# broadcasts each weigh-in as an encrypted MiBeacon; ESPHome's `xiaomi_body_scale` decrypts it with
+# the scale's bindkey and publishes (topic_prefix below):
+#   hestia/BATH/scale1/sensor/weight/state        kg
+#   hestia/BATH/scale1/sensor/impedance/state     ohm @ 50 kHz (barefoot only)
+#   hestia/BATH/scale1/sensor/heart_rate/state    bpm
+#   hestia/BATH/scale1/sensor/profile/state       user slot 1-5 (from the Xiaomi Home app)
+# Helios's lifeops/scale_bridge.py keeps only Aman's profile, computes body composition locally and
+# writes InfluxDB `health` (measurement body_scale). No pairing, no app needed after setup.
+#
+# Setup (once):
+#   1. Set the scale up in the Xiaomi Home app and create your user (note its slot: profile 1..5).
+#   2. Get the bindkey: run github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor and log in with
+#      YOUR Xiaomi account (you do this; Helios never holds the login). Copy the scale's BLE key
+#      (32 hex chars) and MAC into secrets.yaml as scale_bindkey / scale_mac.
+#   3. secrets.yaml (copy from firmware/puck/): wifi_ssid, wifi_password, mqtt_broker (192.168.8.10),
+#      scale_mac, scale_bindkey.
+#   4. esphome run firmware/scale/scale.yaml   (USB the first time, OTA after). Keep the ESP32 ~5 m
+#      from the scale.
+#   5. On the Obelisk, in ~/helios/stack/.env: SCALE_PROFILE_ID=<your slot>, SCALE_HEIGHT_CM,
+#      SCALE_BIRTH_YEAR, SCALE_SEX (m|f). The bridge cron is already running.
+#
+# Older Mi Body Composition Scale 2 (XMTZC05HM, unencrypted): swap the sensor block for the
+# commented `xiaomi_miscale` one at the bottom; then SCALE_TARGET_KG (+/- 5 kg) picks your readings.
+
+substitutions:
+  area: "BATH"
+  node_name: "scale-bath"
+
+esphome:
+  name: ${node_name}
+  friendly_name: "Hestia scale ${area}"
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf                    # BLE + Wi-Fi coexist more reliably on esp-idf
+
+logger:
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+
+mqtt:
+  broker: !secret mqtt_broker
+  topic_prefix: "hestia/${area}/scale1"
+  discovery: false
+
+esp32_ble_tracker:
+  scan_parameters:
+    active: false                    # passive: the scale only advertises
+
+sensor:
+  - platform: xiaomi_body_scale
+    mac_address: !secret scale_mac
+    bindkey: !secret scale_bindkey
+    weight:
+      name: "weight"
+      accuracy_decimals: 2
+    impedance_low:
+      name: "impedance"              # 50 kHz, the single-frequency value the body-fat formula expects
+    impedance_high:
+      name: "impedance_high"
+    heart_rate:
+      name: "heart_rate"
+    profile_id:
+      name: "profile"
+
+  - platform: wifi_signal
+    name: "rssi"
+    update_interval: 300s
+
+# --- Mi Body Composition Scale 2 (XMTZC05HM) instead of the S400 ---
+#  - platform: xiaomi_miscale
+#    mac_address: !secret scale_mac
+#    weight:
+#      name: "weight"
+#      accuracy_decimals: 2
+#    impedance:
+#      name: "impedance"
+#    clear_impedance: true

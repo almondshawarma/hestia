@@ -7,6 +7,7 @@ Channel Access PVs.
 | Dir              | Node                                   | Status |
 |------------------|----------------------------------------|--------|
 | `puck/`          | ESP32 + BME280 environment puck        | ✅ Rung 0 |
+| `scale/`         | ESP32 passive-BLE bridge: Xiaomi S400 body scale → Helios health | ✅ config (needs hardware + bindkey) |
 | `switch-flipper/`| ESP32-C3 + servos over a toggle plate  | TODO (needs `cad/switch-flipper`) |
 | `globe/`         | ESP32 + MOSFET PWM on a LV LED string  | TODO |
 | `curtain-blind/` | ESP32 + TMC2209 stepper axes           | TODO |
