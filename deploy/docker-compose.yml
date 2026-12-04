@@ -44,6 +44,20 @@ services:
   #     HESTIA_INFLUX_BUCKET: "hestia"
   #   command: ["python", "ca2influx.py"]
 
+  # 3D-printer IOC (Elegoo Centauri Carbon 2). Same image as the puck IOC — needs pycentauri
+  # (in ioc/requirements.txt). The access code lives in the gitignored ./.env; host-specific CA
+  # binding + HESTIA_PRINTER_CONTROL go in docker-compose.override.yml. See ioc/printer_ioc.py.
+  hestia-ioc-printer:
+    build: ../ioc
+    image: hestia/ioc:latest
+    restart: unless-stopped
+    network_mode: host              # Channel Access needs host networking
+    env_file: [./.env]              # HESTIA_PRINTER_ACCESS_CODE=... (never commit it)
+    environment:
+      HESTIA_PRINTER_HOST: "192.168.8.223"
+      HESTIA_PRINTER_AREA: "LR"     # printer lives in the living room (docs/NAMING.md)
+    command: ["python", "printer_ioc.py", "--cc2"]
+
 volumes:
   hestia_mqtt_data:
   hestia_mqtt_log:
