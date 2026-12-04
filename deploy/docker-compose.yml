@@ -110,6 +110,22 @@ services:
       HESTIA_PRINTER_AREA: "LR"
     depends_on: [hestia-ioc-puck]
 
+  # Discord control bot — role-gated PV control (+ apartment alerts). Host-net for the Discord
+  # gateway + Channel Access. Token in ./.env; policy.yaml mounted (kept out of the image). See bots/.
+  hestia-bot:
+    build: ../bots
+    image: hestia/bot:latest
+    restart: unless-stopped
+    network_mode: host
+    env_file: [./.env]              # HESTIA_DISCORD_TOKEN (+ optional HESTIA_GUILD_ID)
+    environment:
+      EPICS_CA_ADDR_LIST: "192.168.8.10 192.168.8.10:5075 192.168.8.10:5076 192.168.8.10:5077"
+      EPICS_CA_AUTO_ADDR_LIST: "no"
+      HESTIA_POLICY: "/app/policy.yaml"
+    volumes:
+      - ../bots/policy.yaml:/app/policy.yaml:ro
+    depends_on: [hestia-ioc-puck]
+
 volumes:
   hestia_mqtt_data:
   hestia_mqtt_log:
