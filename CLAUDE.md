@@ -123,7 +123,10 @@ set `EPICS_CA_ADDR_LIST=127.0.0.1` so the client searches localhost (the IOC bin
 
 `docs/NAMING.md` (PV namespace — read first) · `ARCHITECTURE.md` · `DEPLOYMENT.md` (as-built on
 the Obelisk) · `PUCK-SETUP.md` · `GIT-CRASH-COURSE.md` · `PRIVACY.md` · `THEORY.md` +
-`BUILD-JOURNAL.md` (the concepts + running log, backbone of the eventual video).
+`BUILD-JOURNAL.md` (the concepts + running log, backbone of the eventual video) · `ITER-PCDH.md`
+(rules borrowed from ITER's Plant Control Design Handbook) + `SDD.md` (the device registry and
+acceptance-test design). Cite outside standards by document number and version; don't commit
+their PDFs.
 
 ## Special instructions
 
