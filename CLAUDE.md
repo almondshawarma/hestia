@@ -75,6 +75,9 @@ set `EPICS_CA_ADDR_LIST=127.0.0.1` so the client searches localhost (the IOC bin
 
 - **CA is case-sensitive**, and caproto uses the pvproperty *attribute name* as the PV suffix →
   always pin `pvproperty(name="TEMP", ...)` (uppercase), or clients silently won't find it.
+- **Every PV in a caproto `PVGroup` shares ONE alarm by default** → per-PV severity (e.g. a
+  readback that's only last-known) needs `pvproperty(..., alarm_group="<unique>")`, or the last PV
+  written sets everyone's severity (see `ioc/tv_ioc.py`).
 - **caproto holds subscriptions AND monitor callbacks *weakly*** → keep strong refs (a list), or
   they're GC'd and silently stop delivering.
 - **caproto's threading-client monitors don't deliver on Windows** (the sync client behind

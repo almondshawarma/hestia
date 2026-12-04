@@ -73,11 +73,14 @@ services:
     command: ["python", "switch_ioc.py"]
     depends_on: [hestia-mqtt]
 
-  # Living-room TV IOC (HES:LR:TV1:*, Samsung Tizen). Same image as the puck IOC — needs samsungtvws
-  # (in ioc/requirements.txt). Host networking is required so Wake-on-LAN magic packets broadcast on
-  # the LAN. The pairing token persists in a named volume (never in the image); host-specific CA port
-  # (a distinct EPICS_CA_SERVER_PORT so it coexists with puck 5064 / printer 5075 / switch 5076) and
-  # HESTIA_TV_CONTROL go in docker-compose.override.yml. See ioc/tv_ioc.py.
+  # Living-room TV IOC (HES:LR:TV1:*; driver via HESTIA_TV_DRIVER, default samsung-tizen). Same image
+  # as the puck IOC. The Samsung driver needs "IP Remote" enabled on the TV (power/volume/mute/input
+  # readbacks); Wake-on-LAN is only the fallback for a TV that's fully off the network, and it is why
+  # host networking is required. Both pairing tokens (WebSocket + IP Control) persist in the named
+  # volume (never in the image). FIRST START pops an "Allow?" prompt on the TV for IP Control: someone
+  # has to accept it within 60 s. Host-specific CA port (a distinct EPICS_CA_SERVER_PORT so it coexists
+  # with puck 5064 / printer 5075 / switch 5076) and HESTIA_TV_CONTROL go in
+  # docker-compose.override.yml. See ioc/tv_ioc.py and ioc/drivers/tv/.
   hestia-ioc-tv:
     build: ../ioc
     image: hestia/ioc:latest
@@ -88,7 +91,7 @@ services:
       HESTIA_TV_HOST: "192.168.8.55"       # reserve this lease on the router
       HESTIA_TV_TOKEN_FILE: "/data/.tv_token"
     volumes:
-      - hestia_tv_token:/data         # persist the on-TV pairing token across restarts
+      - hestia_tv_token:/data         # persist the on-TV pairing tokens (.tv_token, .tv_ipc_token)
     command: ["python", "tv_ioc.py", "--tv"]
 
   # Live PV dashboard (read-only mirror + switch toggles), themed to match the Helios homepage.
