@@ -1,0 +1,4 @@
+# Gitignore settings for ESPHome (also covered by the repo-root .gitignore; kept here too so a
+# secret can never be staged from this dir). Commit secrets.example.yaml, never secrets.yaml.
+/.esphome/
+/secrets.yaml

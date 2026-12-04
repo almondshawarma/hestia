@@ -1,106 +1,1101 @@
 {
   "uid": "helios-hestia",
   "title": "Helios — Hestia",
-  "tags": ["helios", "hestia", "apartment"],
+  "tags": [
+    "helios",
+    "hestia",
+    "apartment"
+  ],
   "timezone": "browser",
   "schemaVersion": 39,
   "version": 1,
   "refresh": "30s",
-  "time": { "from": "now-6h", "to": "now" },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
   "templating": {
     "list": [
       {
         "name": "area",
         "type": "query",
-        "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" },
+        "datasource": {
+          "type": "influxdb",
+          "uid": "dfu8wzy8vzwu8b"
+        },
         "query": "import \"influxdata/influxdb/schema\"\nschema.tagValues(bucket: \"hestia\", tag: \"area\")",
         "includeAll": true,
         "multi": true,
         "refresh": 2,
-        "current": { "text": "All", "value": "$__all" }
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
       }
     ]
   },
   "panels": [
     {
-      "id": 1, "type": "stat", "title": "Temperature (last)",
-      "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" },
-      "gridPos": { "h": 4, "w": 5, "x": 0, "y": 0 },
-      "fieldConfig": { "defaults": { "unit": "celsius", "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [ { "color": "blue", "value": null }, { "color": "green", "value": 18 }, { "color": "orange", "value": 26 }, { "color": "red", "value": 30 } ] } }, "overrides": [] },
-      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "area", "textMode": "value_and_name" },
-      "targets": [ { "refId": "A", "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" }, "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"temp\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> last()\n  |> group(columns: [\"area\"])\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])" } ]
+      "id": 1,
+      "type": "stat",
+      "title": "Temperature (last)",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 5,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 18
+              },
+              {
+                "color": "orange",
+                "value": 26
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"temp\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> last()\n  |> group(columns: [\"area\"])\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])"
+        }
+      ]
     },
     {
-      "id": 2, "type": "stat", "title": "Humidity (last)",
-      "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" },
-      "gridPos": { "h": 4, "w": 5, "x": 5, "y": 0 },
-      "fieldConfig": { "defaults": { "unit": "humidity", "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [ { "color": "orange", "value": null }, { "color": "green", "value": 40 }, { "color": "blue", "value": 60 } ] } }, "overrides": [] },
-      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "area", "textMode": "value_and_name" },
-      "targets": [ { "refId": "A", "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" }, "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"rh\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> last()\n  |> group(columns: [\"area\"])\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])" } ]
+      "id": 2,
+      "type": "stat",
+      "title": "Humidity (last)",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 5,
+        "x": 5,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "humidity",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 40
+              },
+              {
+                "color": "blue",
+                "value": 60
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"rh\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> last()\n  |> group(columns: [\"area\"])\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])"
+        }
+      ]
     },
     {
-      "id": 3, "type": "stat", "title": "Pressure (last)",
-      "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" },
-      "gridPos": { "h": 4, "w": 5, "x": 10, "y": 0 },
-      "fieldConfig": { "defaults": { "unit": "pressurehpa", "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [ { "color": "text", "value": null } ] } }, "overrides": [] },
-      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "none", "graphMode": "area", "textMode": "value_and_name" },
-      "targets": [ { "refId": "A", "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" }, "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"pres\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> last()\n  |> group(columns: [\"area\"])\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])" } ]
+      "id": 3,
+      "type": "stat",
+      "title": "Pressure (last)",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 5,
+        "x": 10,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "pressurehpa",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "area",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"pres\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> last()\n  |> group(columns: [\"area\"])\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])"
+        }
+      ]
     },
     {
-      "id": 4, "type": "stat", "title": "Illuminance (last)",
-      "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" },
-      "gridPos": { "h": 4, "w": 5, "x": 15, "y": 0 },
-      "fieldConfig": { "defaults": { "unit": "lux", "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [ { "color": "dark-blue", "value": null }, { "color": "yellow", "value": 100 }, { "color": "orange", "value": 500 } ] } }, "overrides": [] },
-      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "area", "textMode": "value_and_name" },
-      "targets": [ { "refId": "A", "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" }, "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"lux\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> last()\n  |> group(columns: [\"area\"])\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])" } ]
+      "id": 4,
+      "type": "stat",
+      "title": "Illuminance (last)",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 5,
+        "x": 15,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "lux",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "dark-blue",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 100
+              },
+              {
+                "color": "orange",
+                "value": 500
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"lux\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> last()\n  |> group(columns: [\"area\"])\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])"
+        }
+      ]
     },
     {
-      "id": 5, "type": "stat", "title": "Sound (last, rel.)",
-      "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" },
-      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
-      "fieldConfig": { "defaults": { "unit": "none", "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "yellow", "value": 0.3 }, { "color": "red", "value": 0.7 } ] } }, "overrides": [] },
-      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "area", "textMode": "value_and_name" },
-      "targets": [ { "refId": "A", "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" }, "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"lvl\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> last()\n  |> group(columns: [\"area\"])\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])" } ]
+      "id": 5,
+      "type": "stat",
+      "title": "Sound (last, rel.)",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.3
+              },
+              {
+                "color": "red",
+                "value": 0.7
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"lvl\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> last()\n  |> group(columns: [\"area\"])\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])"
+        }
+      ]
     },
     {
-      "id": 10, "type": "timeseries", "title": "Temperature",
-      "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
-      "fieldConfig": { "defaults": { "unit": "celsius", "custom": { "drawStyle": "line", "lineInterpolation": "smooth", "fillOpacity": 10, "showPoints": "never" } }, "overrides": [] },
-      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
-      "targets": [ { "refId": "A", "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" }, "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"temp\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])" } ]
+      "id": 10,
+      "type": "timeseries",
+      "title": "Temperature (rooms + printer)",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^Printer/"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "printer °C"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "env = from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"temp\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({_time: r._time, _value: r._value, _series: r.area + \" air\"}))\n\nprinter = from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r.device == \"PRINT1\" and (r._field == \"noz_rbv\" or r._field == \"bed_rbv\" or r._field == \"chamt\"))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({_time: r._time, _value: r._value, _series: if r._field == \"noz_rbv\" then \"Printer nozzle\" else if r._field == \"bed_rbv\" then \"Printer bed\" else \"Printer chamber\"}))\n\nunion(tables: [env, printer])\n  |> group(columns: [\"_series\"])"
+        }
+      ]
     },
     {
-      "id": 11, "type": "timeseries", "title": "Humidity",
-      "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
-      "fieldConfig": { "defaults": { "unit": "humidity", "custom": { "drawStyle": "line", "lineInterpolation": "smooth", "fillOpacity": 10, "showPoints": "never" } }, "overrides": [] },
-      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
-      "targets": [ { "refId": "A", "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" }, "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"rh\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])" } ]
+      "id": 11,
+      "type": "timeseries",
+      "title": "Humidity",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "humidity",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"rh\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])"
+        }
+      ]
     },
     {
-      "id": 12, "type": "timeseries", "title": "Illuminance",
-      "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
-      "fieldConfig": { "defaults": { "unit": "lux", "custom": { "drawStyle": "line", "lineInterpolation": "smooth", "fillOpacity": 10, "showPoints": "never" } }, "overrides": [] },
-      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
-      "targets": [ { "refId": "A", "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" }, "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"lux\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])" } ]
+      "id": 12,
+      "type": "timeseries",
+      "title": "Illuminance",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "lux",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"lux\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])"
+        }
+      ]
     },
     {
-      "id": 13, "type": "timeseries", "title": "Sound level (relative)",
-      "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
-      "fieldConfig": { "defaults": { "unit": "none", "custom": { "drawStyle": "line", "lineInterpolation": "linear", "fillOpacity": 10, "showPoints": "never" } }, "overrides": [] },
-      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
-      "targets": [ { "refId": "A", "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" }, "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"lvl\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])" } ]
+      "id": 13,
+      "type": "timeseries",
+      "title": "Sound level (relative)",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"lvl\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: max, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])"
+        }
+      ]
     },
     {
-      "id": 14, "type": "timeseries", "title": "Barometric pressure",
-      "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" },
-      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 20 },
-      "fieldConfig": { "defaults": { "unit": "pressurehpa", "custom": { "drawStyle": "line", "lineInterpolation": "smooth", "fillOpacity": 5, "showPoints": "never" } }, "overrides": [] },
-      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
-      "targets": [ { "refId": "A", "datasource": { "type": "influxdb", "uid": "dfu8wzy8vzwu8b" }, "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"pres\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])" } ]
+      "id": 14,
+      "type": "timeseries",
+      "title": "Barometric pressure",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 20
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "pressurehpa",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 5,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r._field == \"pres\")\n  |> filter(fn: (r) => contains(value: r.area, set: ${area:json}))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"area\"])"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "3D Printer — Centauri CC2",
+      "collapsed": false,
+      "id": 15,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 27
+      }
+    },
+    {
+      "id": 16,
+      "type": "stat",
+      "title": "Progress",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 18
+              },
+              {
+                "color": "orange",
+                "value": 26
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r.device == \"PRINT1\" and r._field == \"prog\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({_time: r._time, _value: r._value, _field: \"Progress\"}))\n  |> group(columns: [\"_field\"])"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "stat",
+      "title": "Nozzle (last)",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 18
+              },
+              {
+                "color": "orange",
+                "value": 26
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r.device == \"PRINT1\" and r._field == \"noz_rbv\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({_time: r._time, _value: r._value, _field: \"Nozzle\"}))\n  |> group(columns: [\"_field\"])"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "type": "stat",
+      "title": "Bed (last)",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 18
+              },
+              {
+                "color": "orange",
+                "value": 26
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r.device == \"PRINT1\" and r._field == \"bed_rbv\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({_time: r._time, _value: r._value, _field: \"Bed\"}))\n  |> group(columns: [\"_field\"])"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "stat",
+      "title": "ETA",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 18
+              },
+              {
+                "color": "orange",
+                "value": 26
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r.device == \"PRINT1\" and r._field == \"eta\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({_time: r._time, _value: r._value, _field: \"ETA\"}))\n  |> group(columns: [\"_field\"])"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Printer temperatures",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r.device == \"PRINT1\" and r._field == \"noz_rbv\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({_time: r._time, _value: r._value, _field: \"Nozzle\"}))\n  |> group(columns: [\"_field\"])"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r.device == \"PRINT1\" and r._field == \"noz_tgt\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({_time: r._time, _value: r._value, _field: \"Nozzle target\"}))\n  |> group(columns: [\"_field\"])"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r.device == \"PRINT1\" and r._field == \"bed_rbv\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({_time: r._time, _value: r._value, _field: \"Bed\"}))\n  |> group(columns: [\"_field\"])"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r.device == \"PRINT1\" and r._field == \"bed_tgt\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({_time: r._time, _value: r._value, _field: \"Bed target\"}))\n  |> group(columns: [\"_field\"])"
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r.device == \"PRINT1\" and r._field == \"chamt\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({_time: r._time, _value: r._value, _field: \"Chamber\"}))\n  |> group(columns: [\"_field\"])"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Print progress %",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r.device == \"PRINT1\" and r._field == \"prog\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({_time: r._time, _value: r._value, _field: \"Progress\"}))\n  |> group(columns: [\"_field\"])"
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Fan duty",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r.device == \"PRINT1\" and r._field == \"fan\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({_time: r._time, _value: r._value, _field: \"Fan\"}))\n  |> group(columns: [\"_field\"])"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Layer",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "dfu8wzy8vzwu8b"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r.device == \"PRINT1\" and r._field == \"layer\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({_time: r._time, _value: r._value, _field: \"Layer\"}))\n  |> group(columns: [\"_field\"])"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "dfu8wzy8vzwu8b"
+          },
+          "query": "from(bucket: \"hestia\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hestia\" and r.device == \"PRINT1\" and r._field == \"layers\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({_time: r._time, _value: r._value, _field: \"Total layers\"}))\n  |> group(columns: [\"_field\"])"
+        }
+      ]
     }
   ]
 }

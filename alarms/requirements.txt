@@ -1,0 +1,3 @@
+# Hestia alarm bot — CA client + YAML rules. Discord posting uses stdlib urllib (no extra dep).
+caproto>=1.1
+PyYAML>=6.0

@@ -1,3 +1,5 @@
 # Hestia IOC layer (the EPICS side). Pure-Python so no EPICS base build needed.
 caproto>=1.1      # Channel Access server (soft IOCs)
 aiomqtt>=2.0      # asyncio MQTT client (field-bus subscribe)
+pycentauri>=0.9   # printer_ioc.py: local driver for the Elegoo Centauri Carbon 2 (CC2)
+samsungtvws>=2.6  # tv_ioc.py: local WebSocket remote for Samsung Tizen TVs (Wake-on-LAN is built in)

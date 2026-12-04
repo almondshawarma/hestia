@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Hestia alarm bot (SCAFFOLD) — watch PVs over Channel Access, notify Discord on threshold breaches.
+
+Reads rules from a YAML file, polls the PVs, latches each rule with an optional `for:` debounce, and
+posts to a Discord webhook on the rising edge (plus a recovery note on clear). The Notifier is
+abstracted so other backends (Telegram, ntfy, …) can drop in later — Discord is the target per the
+plan.
+
+    HESTIA_DISCORD_WEBHOOK=https://discord.com/api/webhooks/... \
+    EPICS_CA_ADDR_LIST="192.168.8.10 192.168.8.10:5075" \
+    python alarms/alarm_bot.py --config alarms/alarms.yaml
+    #   --dry-run : print what would be sent instead of posting
+
+STATUS: scaffold — NOT yet deployed. To go live: create a Discord webhook, copy alarms.example.yaml
+to alarms.yaml (gitignored) and tune it, set HESTIA_DISCORD_WEBHOOK, then add the compose service in
+README.md. Reads only — an alarm bot never writes PVs.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import operator
+import os
+import re
+import threading
+import time
+import urllib.request
+from dataclasses import dataclass
+
+_OPS = {"==": operator.eq, "!=": operator.ne, ">": operator.gt,
+        "<": operator.lt, ">=": operator.ge, "<=": operator.le}
+_WHEN_RE = re.compile(r"^\s*(==|!=|>=|<=|>|<)\s*(-?\d+(?:\.\d+)?)\s*$")
+
+
+def _parse_for(s) -> float:
+    if not s:
+        return 0.0
+    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*$", str(s))
+    if not m:
+        return 0.0
+    n, unit = float(m.group(1)), m.group(2)
+    return n * {"": 1, "s": 1, "m": 60, "h": 3600}[unit]
+
+
+@dataclass
+class Rule:
+    name: str
+    pv: str
+    op: str
+    threshold: float
+    severity: str
+    message: str
+    for_s: float = 0.0
+    # runtime state
+    _breaching_since: float | None = None
+    _firing: bool = False
+
+    def evaluate(self, value: float, now: float):
+        """Return ('fire'|'clear'|None, ...) as the rule's edge given a new value."""
+        breach = _OPS[self.op](value, self.threshold)
+        if breach:
+            if self._breaching_since is None:
+                self._breaching_since = now
+            if not self._firing and (now - self._breaching_since) >= self.for_s:
+                self._firing = True
+                return "fire"
+        else:
+            self._breaching_since = None
+            if self._firing:
+                self._firing = False
+                return "clear"
+        return None
+
+
+class DiscordNotifier:
+    """Posts to a Discord webhook (stdlib only). Swap this class to change backends."""
+    COLORS = {"info": 0x4A7FA5, "warning": 0xE88C2A, "critical": 0x6B1E2A}
+
+    def __init__(self, webhook_url: str, dry_run: bool = False):
+        self.url, self.dry_run = webhook_url, dry_run
+
+    def send(self, title: str, message: str, severity: str = "warning"):
+        line = f"[{severity.upper()}] {title} — {message}"
+        if self.dry_run or not self.url:
+            print(f"[alarms] (would notify) {line}", flush=True)
+            return
+        payload = {"embeds": [{"title": title, "description": message,
+                               "color": self.COLORS.get(severity, self.COLORS["warning"])}]}
+        req = urllib.request.Request(self.url, data=json.dumps(payload).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            print(f"[alarms] notified: {line}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[alarms] Discord post failed ({exc!r}): {line}", flush=True)
+
+
+class BotNotifier:
+    """Posts alerts with a *bot token* via the Discord REST API (no gateway session, so it won't
+    clash with the control bot's gateway connection). Resolves the target channel by name within a
+    guild, or takes an explicit channel id."""
+    API = "https://discord.com/api/v10"
+    COLORS = DiscordNotifier.COLORS
+
+    def __init__(self, token: str, guild_id: str = "", channel: str = "alerts", channel_id: str = ""):
+        self.token = token
+        self.channel_id = channel_id or self._resolve(guild_id, channel)
+        if self.channel_id:
+            print(f"[alarms] posting to channel {self.channel_id} (#{channel})", flush=True)
+        else:
+            print(f"[alarms] could not resolve #{channel} in guild {guild_id!r} — is it created?", flush=True)
+
+    def _api(self, path: str, data=None):
+        req = urllib.request.Request(self.API + path,
+                                     data=json.dumps(data).encode() if data is not None else None,
+                                     headers={"Authorization": f"Bot {self.token}",
+                                              "Content-Type": "application/json",
+                                              "User-Agent": "hestia-alarms/0.1"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.load(r)
+
+    def _resolve(self, guild_id: str, name: str) -> str:
+        if not (guild_id and self.token):
+            return ""
+        try:
+            for ch in self._api(f"/guilds/{guild_id}/channels"):
+                if ch.get("type") == 0 and ch.get("name") == name:
+                    return ch["id"]
+        except Exception as exc:  # noqa: BLE001
+            print(f"[alarms] channel resolve failed ({exc!r})", flush=True)
+        return ""
+
+    def send(self, title: str, message: str, severity: str = "warning"):
+        line = f"[{severity.upper()}] {title} — {message}"
+        if not self.channel_id:
+            print(f"[alarms] (no channel) {line}", flush=True)
+            return
+        try:
+            self._api(f"/channels/{self.channel_id}/messages",
+                      {"embeds": [{"title": title, "description": message,
+                                   "color": self.COLORS.get(severity, self.COLORS["warning"])}]})
+            print(f"[alarms] notified: {line}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[alarms] Discord post failed ({exc!r}): {line}", flush=True)
+
+
+def make_notifier(dry_run: bool):
+    """Prefer a webhook if set; else post with the bot token to #alerts; else dry-run/print."""
+    webhook = os.environ.get("HESTIA_DISCORD_WEBHOOK", "")
+    token = os.environ.get("HESTIA_DISCORD_TOKEN", "")
+    if webhook:
+        return DiscordNotifier(webhook, dry_run=dry_run)
+    if token and not dry_run:
+        return BotNotifier(token, guild_id=os.environ.get("HESTIA_GUILD_ID", ""),
+                           channel=os.environ.get("HESTIA_ALERTS_CHANNEL", "alerts"),
+                           channel_id=os.environ.get("HESTIA_ALERTS_CHANNEL_ID", ""))
+    return DiscordNotifier("", dry_run=True)
+
+
+def load_rules(path: str) -> list[Rule]:
+    import yaml
+    cfg = yaml.safe_load(open(path)) or {}
+    rules = []
+    for r in cfg.get("rules", []):
+        m = _WHEN_RE.match(str(r["when"]))
+        if not m:
+            print(f"[alarms] skipping rule {r.get('name')!r}: bad 'when' {r.get('when')!r}", flush=True)
+            continue
+        rules.append(Rule(name=r["name"], pv=r["pv"], op=m.group(1), threshold=float(m.group(2)),
+                          severity=r.get("severity", "warning"), message=r.get("message", r["name"]),
+                          for_s=_parse_for(r.get("for"))))
+    return rules
+
+
+def exit_if_search_dies(ctx, period: float = 10.0) -> None:
+    """caproto's 'search' thread is what reconnects a PV after a dropped circuit. An uncaught
+    CaprotoTimeoutError (a circuit slow to open, e.g. while the Obelisk is stalled) kills it
+    silently, and from then on every read fails, which the loop skips, so alarms go quiet.
+    Exit instead, so Docker's restart policy brings us back with a fresh Context."""
+    def watch():
+        while True:
+            time.sleep(period)
+            t = getattr(ctx, "_process_search_results_thread", None)   # private; absent -> assume fine
+            if t is not None and not t.is_alive():
+                print("[alarms] CA search thread died; exiting for a clean restart", flush=True)
+                os._exit(1)
+    threading.Thread(target=watch, name="ca-watchdog", daemon=True).start()
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--config", default=os.environ.get("HESTIA_ALARMS_CONFIG", "alarms/alarms.yaml"))
+    ap.add_argument("--interval", type=float, default=3.0, help="poll seconds")
+    ap.add_argument("--dry-run", action="store_true", help="print instead of posting to Discord")
+    ap.add_argument("--recover", action="store_true", help="also notify when a rule clears")
+    args = ap.parse_args()
+
+    rules = load_rules(args.config)
+    if not rules:
+        raise SystemExit(f"[alarms] no valid rules in {args.config}")
+    notifier = make_notifier(args.dry_run)
+
+    from caproto.threading.client import Context
+    ctx = Context()
+    exit_if_search_dies(ctx)
+    pv_objs = dict(zip(sorted({r.pv for r in rules}),
+                       ctx.get_pvs(*sorted({r.pv for r in rules}))))
+    print(f"[alarms] watching {len(pv_objs)} PVs, {len(rules)} rules "
+          f"({'DRY-RUN' if args.dry_run else 'Discord'})", flush=True)
+    notifier.send("Hestia alarms online", f"Watching {len(pv_objs)} PVs, {len(rules)} rules.", "info")
+
+    while True:
+        now = time.monotonic()
+        for rule in rules:
+            try:
+                value = float(pv_objs[rule.pv].read(timeout=1.0).data[0])
+            except Exception:  # noqa: BLE001 (unreadable PV shouldn't crash the loop)
+                continue
+            edge = rule.evaluate(value, now)
+            if edge == "fire":
+                notifier.send(rule.name, f"{rule.message} ({rule.pv} = {value})", rule.severity)
+            elif edge == "clear" and args.recover:
+                notifier.send(f"{rule.name} cleared", f"{rule.pv} = {value}", "info")
+        time.sleep(args.interval)
+
+
+if __name__ == "__main__":
+    main()

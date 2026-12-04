@@ -1,0 +1,20 @@
+# Plate 1 (existing) — mounted in the living room.
+#   gang A -> HES:LR:SW:LIGHT     (living-room ceiling light)
+#   gang B -> HES:LR:SW:AB        (light between bedrooms A & B)
+# Flash:  esphome run firmware/switch-flipper/sw-lr.yaml   (OTA once it's on the network)
+substitutions:
+  node_name: "sw-lr"
+  a_area: "LR"
+  a_load: "light"
+  a_pin: "GPIO18"
+  a_up: "85%"
+  a_down: "-60%"
+  b_area: "LR"
+  b_load: "ab"
+  b_pin: "GPIO19"
+  b_up: "-50%"
+  b_down: "50%"
+  center: "7%"
+
+packages:
+  flipper: !include flipper-node.yaml

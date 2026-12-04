@@ -1,0 +1,63 @@
+# Hestia authorization policy — the SINGLE source of truth for who may control what.
+# Consumed by the Discord bot (bots/hestia_bot.py) and the MCP (mcp/hestia_mcp.py), and eventually
+# the generator for deploy/access_security.acf. Copy to policy.yaml (gitignored) and fill in real IDs.
+#
+# Model: everyone may READ every PV. WRITES require the target PV to fall within the union of the
+# scopes granted by the requester's Discord roles. Owner may do anything and approves the rest.
+
+owner_discord_id: "000000000000000000"     # Aman's Discord user id (right-click → Copy User ID)
+
+# Discord role id -> write scopes (globs; '*' spans ':'; e.g. HES:RMB:* covers HES:RMB:LAMP1:VAL).
+# A user's effective scope is the union over all their roles. Map by role *id*, not name (names change).
+roles:
+  "1111111111111111111":        # @aman
+    label: aman
+    scopes: ["HES:*"]
+  "2222222222222222222":        # @resident  — shared areas only
+    label: resident
+    scopes: ["HES:LR:*", "HES:KI:*", "HES:BA:*", "HES:HALL:*", "HES:EXT:*", "HES:SYS:*"]
+  "3333333333333333333":        # @HES:RMD   — room D's occupant (give a friend this role to delegate it)
+    label: room-rmd
+    scopes: ["HES:RMD:*"]
+
+# Control-picker inventory for the bot's /control command: area -> {load: friendly label}. Mirror
+# ioc/switch_ioc.py's SWITCHES. Writes go to HES:<AREA>:SW:<LOAD>:VAL, still role-gated by `roles`.
+switches:
+  LR:  {light: "ceiling light", fan: "fan", ab: "light between A & B", cd: "light between C & D"}
+  RMB: {light: "light", fan: "fan"}
+  KI:  {entry: "entrance light", stove: "stove light"}
+
+approvals:
+  enabled: true                 # if a requester lacks scope, ping the owner with ✅/❌ instead of refusing
+  # channel_id: null            # null = reply in place; or route approval prompts to a channel id
+
+# Natural-language / shorthand phrases -> PV + on/off values (used by @mention parsing and /light).
+# `on`/`off` may be numbers (setpoints) or strings (e.g. an app name for APP:VAL). The @mention parser
+# picks `off` only when the text carries an off-word (off/close/down/…), else `on`.
+aliases:
+  "living room lights": {pv: "HES:LR:SW:LIGHT:VAL", on: 1, off: 0}
+  "lr lights":          {pv: "HES:LR:SW:LIGHT:VAL", on: 1, off: 0}
+  "living room light":  {pv: "HES:LR:SW:LIGHT:VAL", on: 1, off: 0}
+  "living room fan":    {pv: "HES:LR:SW:FAN:VAL", on: 1, off: 0}
+  # lights between bedrooms — a plate's two gangs can address different loads; the PV area follows
+  # the *load*, not the plate (see docs/NAMING.md + firmware/switch-flipper). Here they're kept in LR.
+  "ab light":               {pv: "HES:LR:SW:AB:VAL", on: 1, off: 0}
+  "light between a and b":  {pv: "HES:LR:SW:AB:VAL", on: 1, off: 0}
+  "cd light":               {pv: "HES:LR:SW:CD:VAL", on: 1, off: 0}
+  "light between c and d":  {pv: "HES:LR:SW:CD:VAL", on: 1, off: 0}
+  # speaker's OWN room — {room} is filled from the requester's room role (see policy.py room_for),
+  # so "my room light" resolves to whoever is asking, not a hardcoded room. Needs a HES:RM<x>:* role.
+  "my room light":      {pv: "HES:{room}:SW:LIGHT:VAL", on: 1, off: 0}
+  "my room fan":        {pv: "HES:{room}:SW:FAN:VAL", on: 1, off: 0}
+  "my light":           {pv: "HES:{room}:SW:LIGHT:VAL", on: 1, off: 0}
+  "my fan":             {pv: "HES:{room}:SW:FAN:VAL", on: 1, off: 0}
+  "entrance light":     {pv: "HES:KI:SW:ENTRY:VAL", on: 1, off: 0}
+  "stove light":        {pv: "HES:KI:SW:STOVE:VAL", on: 1, off: 0}
+  # TV (Samsung Tizen in the living room). Power on = Wake-on-LAN (needs HESTIA_TV_MAC + network
+  # standby on the TV); "netflix"/"youtube" launch apps; "mute" toggles. See ioc/tv_ioc.py.
+  "the tv":             {pv: "HES:LR:TV1:PWR:VAL", on: 1, off: 0}
+  "tv":                 {pv: "HES:LR:TV1:PWR:VAL", on: 1, off: 0}
+  "television":         {pv: "HES:LR:TV1:PWR:VAL", on: 1, off: 0}
+  "mute":               {pv: "HES:LR:TV1:MUTE:VAL", on: 1, off: 1}
+  "netflix":            {pv: "HES:LR:TV1:APP:VAL", on: "netflix", off: "netflix"}
+  "youtube":            {pv: "HES:LR:TV1:APP:VAL", on: "youtube", off: "youtube"}

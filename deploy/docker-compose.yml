@@ -44,6 +44,105 @@ services:
   #     HESTIA_INFLUX_BUCKET: "hestia"
   #   command: ["python", "ca2influx.py"]
 
+  # 3D-printer IOC (Elegoo Centauri Carbon 2). Same image as the puck IOC — needs pycentauri
+  # (in ioc/requirements.txt). The access code lives in the gitignored ./.env; host-specific CA
+  # binding + HESTIA_PRINTER_CONTROL go in docker-compose.override.yml. See ioc/printer_ioc.py.
+  hestia-ioc-printer:
+    build: ../ioc
+    image: hestia/ioc:latest
+    restart: unless-stopped
+    network_mode: host              # Channel Access needs host networking
+    env_file: [./.env]              # HESTIA_PRINTER_ACCESS_CODE=... (never commit it)
+    environment:
+      HESTIA_PRINTER_HOST: "192.168.8.223"
+      HESTIA_PRINTER_AREA: "LR"     # printer lives in the living room (docs/NAMING.md)
+    command: ["python", "printer_ioc.py", "--cc2"]
+
+  # Servo wall-switch flipper IOC (HES:LR:SW:LIGHT:*). Same image as the puck IOC. Subscribes to
+  # the broker for the ESP32's state echo and republishes caput commands as MQTT. Host-local CA
+  # port + bind live in the override (a distinct EPICS_CA_SERVER_PORT so it coexists with the
+  # puck (5064) and printer (5075) IOCs on the same host). See ioc/switch_ioc.py.
+  hestia-ioc-switch:
+    build: ../ioc
+    image: hestia/ioc:latest
+    restart: unless-stopped
+    network_mode: host              # Channel Access needs host networking
+    environment:
+      HESTIA_MQTT: "127.0.0.1"
+      HESTIA_MQTT_PORT: "1883"
+    command: ["python", "switch_ioc.py"]
+    depends_on: [hestia-mqtt]
+
+  # Living-room TV IOC (HES:LR:TV1:*, Samsung Tizen). Same image as the puck IOC — needs samsungtvws
+  # (in ioc/requirements.txt). Host networking is required so Wake-on-LAN magic packets broadcast on
+  # the LAN. The pairing token persists in a named volume (never in the image); host-specific CA port
+  # (a distinct EPICS_CA_SERVER_PORT so it coexists with puck 5064 / printer 5075 / switch 5076) and
+  # HESTIA_TV_CONTROL go in docker-compose.override.yml. See ioc/tv_ioc.py.
+  hestia-ioc-tv:
+    build: ../ioc
+    image: hestia/ioc:latest
+    restart: unless-stopped
+    network_mode: host              # Wake-on-LAN broadcast + Channel Access need host networking
+    env_file: [./.env]              # HESTIA_TV_MAC (+ optional HESTIA_TV_HOST); no cloud creds
+    environment:
+      HESTIA_TV_HOST: "192.168.8.55"       # reserve this lease on the router
+      HESTIA_TV_TOKEN_FILE: "/data/.tv_token"
+    volumes:
+      - hestia_tv_token:/data         # persist the on-TV pairing token across restarts
+    command: ["python", "tv_ioc.py", "--tv"]
+
+  # Live PV dashboard (read-only mirror + switch toggles), themed to match the Helios homepage.
+  # Bridge-networked so it can publish :8097; reaches the IOCs by unicast CA to the Mango-LAN IP.
+  # Its EPICS_CA_ADDR_LIST (in the override) must list every IOC's CA port. See web/pvdash/.
+  hestia-web:
+    build:
+      context: ..
+      dockerfile: web/pvdash/Dockerfile
+    image: hestia/pvdash:latest
+    restart: unless-stopped
+    ports:
+      - "8097:8097"
+    environment:
+      EPICS_CA_ADDR_LIST: "192.168.8.10"
+      EPICS_CA_AUTO_ADDR_LIST: "no"
+      # The web imports the IOC modules for their PV lists, so it must agree on the printer's area
+      # (printer_ioc.py defaults to RMA); keep this in sync with hestia-ioc-printer's HESTIA_PRINTER_AREA.
+      HESTIA_PRINTER_AREA: "LR"
+    depends_on: [hestia-ioc-puck]
+
+  # Discord control bot — role-gated PV control (+ apartment alerts). Host-net for the Discord
+  # gateway + Channel Access. Token in ./.env; policy.yaml mounted (kept out of the image). See bots/.
+  hestia-bot:
+    build: ../bots
+    image: hestia/bot:latest
+    restart: unless-stopped
+    network_mode: host
+    env_file: [./.env]              # HESTIA_DISCORD_TOKEN (+ optional HESTIA_GUILD_ID)
+    environment:
+      EPICS_CA_ADDR_LIST: "192.168.8.10 192.168.8.10:5075 192.168.8.10:5076 192.168.8.10:5077"
+      EPICS_CA_AUTO_ADDR_LIST: "no"
+      HESTIA_POLICY: "/app/policy.yaml"
+    volumes:
+      - ../bots/policy.yaml:/app/policy.yaml:ro
+    depends_on: [hestia-ioc-puck]
+
+  # Alarm bot — polls PVs, posts threshold breaches to #alerts via the bot token (REST-only, so no
+  # gateway clash with hestia-bot). Rules in alarms.yaml (mounted). See alarms/.
+  hestia-alarms:
+    build: ../alarms
+    image: hestia/alarms:latest
+    restart: unless-stopped
+    network_mode: host
+    env_file: [./.env]              # HESTIA_DISCORD_TOKEN, HESTIA_GUILD_ID
+    environment:
+      EPICS_CA_ADDR_LIST: "192.168.8.10 192.168.8.10:5075 192.168.8.10:5076 192.168.8.10:5077"
+      EPICS_CA_AUTO_ADDR_LIST: "no"
+      HESTIA_ALERTS_CHANNEL: "alerts"
+    volumes:
+      - ../alarms/alarms.yaml:/app/alarms.yaml:ro
+    depends_on: [hestia-ioc-puck]
+
 volumes:
   hestia_mqtt_data:
   hestia_mqtt_log:
+  hestia_tv_token:

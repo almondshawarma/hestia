@@ -1,0 +1,4 @@
+# Hestia Discord bot — gateway client + CA control + YAML policy.
+discord.py>=2.3
+caproto>=1.1
+PyYAML>=6.0

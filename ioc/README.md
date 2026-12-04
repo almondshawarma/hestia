@@ -3,11 +3,13 @@
 Caproto **soft IOCs**, one per device class. Each subscribes to the MQTT field bus and serves
 **Channel Access** PVs named per `../docs/NAMING.md`. Pure-Python: no EPICS base build.
 
-| File          | Device class          | PVs                                  | Status |
-|---------------|-----------------------|--------------------------------------|--------|
-| `puck_ioc.py` | environmental pucks   | `HES:<AREA>:BME<n>:{TEMP,RH,PRES}`   | ✅ v0 |
-| `light_ioc.py`| lamps / globes        | `…:{PWR,BRT}` (+ RBV)                | TODO |
-| `motor_ioc.py`| curtain / blind tilt  | `…:{VAL,RBV,MOVN,HOMED}`             | TODO |
+| File            | Device class          | PVs                                  | Status |
+|-----------------|-----------------------|--------------------------------------|--------|
+| `puck_ioc.py`   | environmental pucks   | `HES:<AREA>:BME<n>:{TEMP,RH,PRES}`   | ✅ v0 |
+| `printer_ioc.py`| 3D printer (CC2)      | `HES:<AREA>:PRINT<n>:*`              | ✅ v0 |
+| `switch_ioc.py` | servo switch flippers | `HES:<AREA>:SW:<LOAD>:{VAL,RBV}`     | ✅ v0 |
+| `light_ioc.py`  | lamps / globes        | `…:{PWR,BRT}` (+ RBV)                | TODO |
+| `motor_ioc.py`  | curtain / blind tilt  | `…:{VAL,RBV,MOVN,HOMED}`             | TODO |
 
 ## Run
 ```bash

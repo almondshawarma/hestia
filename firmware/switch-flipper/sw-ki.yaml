@@ -1,0 +1,17 @@
+# Plate 4 — kitchen.
+#   gang A -> HES:KI:SW:ENTRY     (light over the entrance)
+#   gang B -> HES:KI:SW:STOVE     (light by the stove)
+# Flash:  esphome run firmware/switch-flipper/sw-ki.yaml
+substitutions:
+  node_name: "sw-ki"
+  a_area: "KI"
+  a_load: "entry"
+  a_pin: "GPIO18"
+  b_area: "KI"
+  b_load: "stove"
+  b_pin: "GPIO19"
+  # calibration: retune per switch (see flipper-node.yaml defaults)
+
+packages:
+  flipper: !include flipper-node.yaml
+

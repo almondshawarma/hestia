@@ -38,12 +38,30 @@ config_local.py
 calibration_local.py
 # Add instrument IPs, passwords, calibration constants here
 
-# ── Hestia: firmware / control-system artifacts ───────────────────────────────
-secrets.yaml            # ESPHome wifi/mqtt secrets (per firmware/*/); commit secrets.example.yaml
-.esphome/               # ESPHome build cache
-*.acf.local             # site-specific access-security rules
-as_*.sav                # EPICS autosave/restore snapshots
-docker-compose.override.yml   # host-local deploy overrides (see docs/DEPLOYMENT.md)
+# ── Hestia: real (site-specific) configs — commit the matching *.example.* ────
+# NB: gitignore has NO inline comments; a trailing "# ..." becomes part of the
+# pattern and silently disables it. Keep every comment on its own line.
+# ESPHome wifi/mqtt secrets (per firmware/*/); commit secrets.example.yaml
+secrets.yaml
+# real Discord authz policy — commit bots/policy.example.yaml
+bots/policy.yaml
+# real alarm rules — commit alarms/alarms.example.yaml
+alarms/alarms.yaml
+# host-local deploy overrides (see docs/DEPLOYMENT.md) + their backups
+docker-compose.override.yml
+docker-compose.override.yml.*
+# Samsung TV pairing token
+.tv_token
+# scratch backups (e.g. *.bak-claude-YYYYMMDD-...)
+*.bak-claude-*
+
+# ── Hestia: control-system artifacts ──────────────────────────────────────────
+# ESPHome build cache
+.esphome/
+# site-specific access-security rules
+*.acf.local
+# EPICS autosave/restore snapshots
+as_*.sav
 
 docs/
 visualization/
