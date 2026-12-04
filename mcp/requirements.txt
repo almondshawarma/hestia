@@ -1,0 +1,4 @@
+# Hestia MCP — Model Context Protocol server over Channel Access + InfluxDB.
+mcp>=1.0
+caproto>=1.1
+influxdb-client>=1.40
