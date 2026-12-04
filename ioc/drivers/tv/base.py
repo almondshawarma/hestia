@@ -134,10 +134,18 @@ def derive_now_playing(state: TVState) -> str:
       * input = "HDMI2" in every case: Samsung reports the *last* external input (Quality.LAST)
       * screen = "home" when the picture mode says home screen; None otherwise
     """
-    # TODO(Aman): write the fusion rule (5-10 lines). Questions it has to answer:
-    #   - Order of evidence: power, then app, then screen hint, then input? Which wins on conflict?
-    #   - No app in front and no screen hint: is that "input:<last input>" (a guess, since input is
-    #     only last-known) or "unknown"? An agent acts on this string, so a wrong guess costs more
-    #     than an honest "unknown".
-    #   - Unreachable or power None: "offline" or "unknown"?
-    raise NotImplementedError
+    # Strongest evidence first. Power gates everything; an app the TV says is in front beats any
+    # hint; the driver's screen hint ("home") comes next. A last-known input is NOT evidence of
+    # what's showing (Samsung reports HDMI2 on the home screen), so it never decides NOW on its
+    # own: an agent acting on "input:HDMI2" when the TV is really in some unlisted app would be
+    # wrong, and "unknown" makes it check instead. Clients that want the guess can read SRC:RBV,
+    # whose MINOR severity says how far to trust it.
+    if not state.reachable:
+        return "offline"
+    if state.power is None:
+        return "unknown"
+    if not state.power:
+        return "off"
+    if state.app:
+        return f"app:{state.app}"
+    return state.screen or "unknown"
