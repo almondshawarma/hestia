@@ -1,0 +1,16 @@
+# Plate 3 — second living-room plate.
+#   gang A -> HES:LR:SW:FAN       (living-room fan)
+#   gang B -> HES:LR:SW:CD        (light between bedrooms C & D)
+# Flash:  esphome run firmware/switch-flipper/sw-lr2.yaml
+substitutions:
+  node_name: "sw-lr2"
+  a_area: "LR"
+  a_load: "fan"
+  a_pin: "GPIO18"
+  b_area: "LR"
+  b_load: "cd"
+  b_pin: "GPIO19"
+  # calibration: retune per switch (see flipper-node.yaml defaults)
+
+packages:
+  flipper: !include flipper-node.yaml

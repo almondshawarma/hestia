@@ -1,0 +1,159 @@
+# Hestia : reusable 2-gang servo wall-switch flipper (ESPHome package).
+#
+# Each physical plate = one ESP32 = one thin node file (sw-<name>.yaml) that sets the substitutions
+# below and does:  packages: {flipper: !include flipper-node.yaml}
+#
+# The two gangs (A and B) are INDEPENDENT — each carries its OWN PV area + load, so a single plate
+# can flip, say, a living-room light on gang A and a hallway light on gang B. ioc/switch_ioc.py turns
+# each gang's topics into Channel Access PVs HES:<AREA>:SW:<LOAD>:{VAL,RBV}. See docs/NAMING.md.
+#
+# Per gang:  IOC --("on"/"off")--> hestia/<area>/sw/<load>/cmd   (we subscribe, flip that toggle)
+#            we  --("on"/"off")--> hestia/<area>/sw/<load>/state  (retained echo -> the IOC's :RBV)
+# Snap PAST the over-center detent, return to centre, detach — so the switch still works by hand.
+#
+# WIRING (each SG90): brown->GND, red->5V, orange->its pin. Both servos SHARE the board 5V (VIN/5V,
+# NOT 3V3 — stall spikes brown-out the ESP32) and GND; common ground with the ESP32. Two SG90s can
+# spike ~1.4 A stalled -> ~1000uF cap across the shared 5V/GND (or an external 5-6V supply).
+#
+# Copy firmware/switch-flipper/secrets.example.yaml -> secrets.yaml (gitignored) and fill it in.
+
+substitutions:
+  # Defaults; each node file overrides what it needs. node_name is REQUIRED (no default).
+  a_area: "LR"
+  a_load: "light"
+  a_pin: "GPIO18"
+  a_up: "60%"
+  a_down: "-40%"
+  b_area: "LR"
+  b_load: "fan"
+  b_pin: "GPIO19"
+  b_up: "-60%"
+  b_down: "40%"
+  center: "7%"          # idle: arms parked clear so both toggles still work by hand
+
+esphome:
+  name: ${node_name}
+  friendly_name: "Hestia flipper ${node_name}"
+
+esp32:
+  board: esp32dev       # generic ESP32-WROOM DevKit. ESP32-C3 board -> esp32-c3-devkitm-1
+  framework:
+    type: arduino
+
+logger:
+
+# Native API — lets `esphome logs`/`run` stream logs over the network (port 6053), so log-viewing
+# doesn't depend on the laptop reaching the broker (different subnet than the Docker/WSL host).
+api:
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+  power_save_mode: none   # ESP32 modem-sleep drops MQTT keepalive pings -> "No PING_RESP" flap (cf. dc7dbf4)
+
+# --- MQTT: node-scoped availability/log topics; the gang cmd/state topics are explicit below. ---
+mqtt:
+  broker: !secret mqtt_broker
+  topic_prefix: "hestia/node/${node_name}"
+  discovery: false
+  on_message:
+    - topic: "hestia/${a_area}/sw/${a_load}/cmd"
+      payload: "on"
+      then:
+        - script.execute: flip_a_on
+    - topic: "hestia/${a_area}/sw/${a_load}/cmd"
+      payload: "off"
+      then:
+        - script.execute: flip_a_off
+    - topic: "hestia/${b_area}/sw/${b_load}/cmd"
+      payload: "on"
+      then:
+        - script.execute: flip_b_on
+    - topic: "hestia/${b_area}/sw/${b_load}/cmd"
+      payload: "off"
+      then:
+        - script.execute: flip_b_off
+
+# --- one 50 Hz LEDC PWM channel per servo (ESP32 auto-assigns distinct channels). ---
+output:
+  - platform: ledc
+    id: a_pwm
+    pin: ${a_pin}
+    frequency: 50 Hz
+  - platform: ledc
+    id: b_pwm
+    pin: ${b_pin}
+    frequency: 50 Hz
+
+servo:
+  - id: sw_a
+    output: a_pwm
+    auto_detach_time: 1s     # release the servo 1 s after it reaches a target (quiet + low power)
+    transition_length: 0s    # snap at full speed — momentum helps flip past the detent
+  - id: sw_b
+    output: b_pwm
+    auto_detach_time: 1s
+    transition_length: 0s
+
+script:
+  # Each script: overshoot the toggle, let it settle, return to centre, echo the new state.
+  - id: flip_a_on
+    then:
+      - servo.write:
+          id: sw_a
+          level: ${a_up}
+      - delay: 800ms
+      - servo.write:
+          id: sw_a
+          level: ${center}
+      - delay: 500ms
+      - mqtt.publish:
+          topic: "hestia/${a_area}/sw/${a_load}/state"
+          payload: "on"
+          retain: true
+  - id: flip_a_off
+    then:
+      - servo.write:
+          id: sw_a
+          level: ${a_down}
+      - delay: 800ms
+      - servo.write:
+          id: sw_a
+          level: ${center}
+      - delay: 500ms
+      - mqtt.publish:
+          topic: "hestia/${a_area}/sw/${a_load}/state"
+          payload: "off"
+          retain: true
+  - id: flip_b_on
+    then:
+      - servo.write:
+          id: sw_b
+          level: ${b_up}
+      - delay: 800ms
+      - servo.write:
+          id: sw_b
+          level: ${center}
+      - delay: 500ms
+      - mqtt.publish:
+          topic: "hestia/${b_area}/sw/${b_load}/state"
+          payload: "on"
+          retain: true
+  - id: flip_b_off
+    then:
+      - servo.write:
+          id: sw_b
+          level: ${b_down}
+      - delay: 800ms
+      - servo.write:
+          id: sw_b
+          level: ${center}
+      - delay: 500ms
+      - mqtt.publish:
+          topic: "hestia/${b_area}/sw/${b_load}/state"
+          payload: "off"
+          retain: true

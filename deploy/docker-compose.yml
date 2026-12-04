@@ -58,6 +58,21 @@ services:
       HESTIA_PRINTER_AREA: "LR"     # printer lives in the living room (docs/NAMING.md)
     command: ["python", "printer_ioc.py", "--cc2"]
 
+  # Servo wall-switch flipper IOC (HES:LR:SW:LIGHT:*). Same image as the puck IOC. Subscribes to
+  # the broker for the ESP32's state echo and republishes caput commands as MQTT. Host-local CA
+  # port + bind live in the override (a distinct EPICS_CA_SERVER_PORT so it coexists with the
+  # puck (5064) and printer (5075) IOCs on the same host). See ioc/switch_ioc.py.
+  hestia-ioc-switch:
+    build: ../ioc
+    image: hestia/ioc:latest
+    restart: unless-stopped
+    network_mode: host              # Channel Access needs host networking
+    environment:
+      HESTIA_MQTT: "127.0.0.1"
+      HESTIA_MQTT_PORT: "1883"
+    command: ["python", "switch_ioc.py"]
+    depends_on: [hestia-mqtt]
+
 volumes:
   hestia_mqtt_data:
   hestia_mqtt_log:

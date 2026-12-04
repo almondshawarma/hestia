@@ -1,0 +1,21 @@
+# Plate 2 — Aman's room (RMB).
+#   gang A -> HES:RMB:SW:LIGHT    (room light)
+#   gang B -> HES:RMB:SW:FAN      (room fan)
+# Flash:  esphome run firmware/switch-flipper/sw-rmb.yaml
+substitutions:
+  node_name: "sw-rmb"
+  a_area: "RMB"
+  a_load: "light"
+  a_pin: "GPIO18"
+  a_up: "60%"
+  a_down: "-30%"
+  b_area: "RMB"
+  b_load: "fan"
+  b_pin: "GPIO19"
+  b_up: "-40%"
+  b_down: "60%"
+  center: "7%"
+  # calibration: retune a_up/a_down/b_up/b_down/center per switch (see flipper-node.yaml defaults)
+
+packages:
+  flipper: !include flipper-node.yaml
