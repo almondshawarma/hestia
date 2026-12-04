@@ -13,6 +13,8 @@ Env: HESTIA_INFLUX_URL, HESTIA_INFLUX_TOKEN, HESTIA_INFLUX_ORG (default helios),
 from __future__ import annotations
 
 import os
+import threading
+import time
 
 from caproto.threading.client import Context
 
@@ -34,13 +36,44 @@ PVS = [
     "HES:RMB:BME1:PRES",
     "HES:RMB:LUX1:LUX",
     "HES:RMB:MIC1:LVL",
+    # 3D printer (Centauri CC2) — numeric telemetry only; STRING PVs (STAT/JOB/SPD:RBV) are not
+    # time-series and stay out of Influx (graph the numbers; read state live off Channel Access).
+    "HES:LR:PRINT1:NOZ:RBV",
+    "HES:LR:PRINT1:NOZ:TGT",
+    "HES:LR:PRINT1:BED:RBV",
+    "HES:LR:PRINT1:BED:TGT",
+    "HES:LR:PRINT1:CHAMT",
+    "HES:LR:PRINT1:PROG",
+    "HES:LR:PRINT1:LAYER",
+    "HES:LR:PRINT1:LAYERS",
+    "HES:LR:PRINT1:ETA",
+    "HES:LR:PRINT1:FAN",
+    "HES:LR:PRINT1:ALM",
 ]
 
 
 def _parse(pv_name: str) -> tuple[str, str, str]:
-    """HES:LR:BME1:TEMP -> (measurement, area, device)."""
-    _fac, area, device, signal = pv_name.split(":")
-    return signal.lower(), area, device
+    """HES:<AREA>:<DEVICE>:<SIGNAL...> -> (field, area, device). Multi-segment signals join with '_',
+    so HES:LR:PRINT1:NOZ:RBV -> ('noz_rbv', 'LR', 'PRINT1')."""
+    parts = pv_name.split(":")
+    area, device = parts[1], parts[2]
+    field = "_".join(parts[3:]).lower()
+    return field, area, device
+
+
+def exit_if_search_dies(ctx, period: float = 10.0) -> None:
+    """caproto's 'search' thread is what reconnects a PV after a dropped circuit. An uncaught
+    CaprotoTimeoutError (a circuit slow to open, e.g. while the Obelisk is stalled) kills it
+    silently, and from then on every disconnect is permanent: no more updates, no error.
+    Exit instead, so Docker's restart policy brings us back with a fresh Context."""
+    def watch():
+        while True:
+            time.sleep(period)
+            t = getattr(ctx, "_process_search_results_thread", None)   # private; absent -> assume fine
+            if t is not None and not t.is_alive():
+                print("[ca2influx] CA search thread died; exiting for a clean restart", flush=True)
+                os._exit(1)
+    threading.Thread(target=watch, name="ca-watchdog", daemon=True).start()
 
 
 def main() -> None:
@@ -51,6 +84,7 @@ def main() -> None:
     write_api = influx.write_api(write_options=SYNCHRONOUS)
 
     ctx = Context()
+    exit_if_search_dies(ctx)
     pvs = ctx.get_pvs(*PVS)
 
     def make_cb(pv_name: str):
@@ -84,7 +118,6 @@ def main() -> None:
 
     print(f"[ca2influx] archiving {len(pvs)} PVs → {INFLUX_URL} bucket={INFLUX_BUCKET}")
     try:
-        import time
         while True:
             time.sleep(3600)
     except KeyboardInterrupt:
