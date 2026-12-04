@@ -50,8 +50,9 @@ alarms/alarms.yaml
 # host-local deploy overrides (see docs/DEPLOYMENT.md) + their backups
 docker-compose.override.yml
 docker-compose.override.yml.*
-# Samsung TV pairing token
+# Samsung TV pairing tokens (WebSocket remote + IP Control)
 .tv_token
+.tv_ipc_token
 # scratch backups (e.g. *.bak-claude-YYYYMMDD-...)
 *.bak-claude-*
 

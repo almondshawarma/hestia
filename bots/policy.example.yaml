@@ -53,11 +53,14 @@ aliases:
   "my fan":             {pv: "HES:{room}:SW:FAN:VAL", on: 1, off: 0}
   "entrance light":     {pv: "HES:KI:SW:ENTRY:VAL", on: 1, off: 0}
   "stove light":        {pv: "HES:KI:SW:STOVE:VAL", on: 1, off: 0}
-  # TV (Samsung Tizen in the living room). Power on = Wake-on-LAN (needs HESTIA_TV_MAC + network
-  # standby on the TV); "netflix"/"youtube" launch apps; "mute" toggles. See ioc/tv_ioc.py.
+  # TV (living room; any brand with a driver in ioc/drivers/tv/). PWR/MUTE are absolute with real
+  # readbacks; VOL:VAL is absolute 0-100, so "volume up/down" nudges go to VOL:STEP. App names
+  # are the ones HES:LR:TV1:APPS lists. See ioc/tv_ioc.py.
   "the tv":             {pv: "HES:LR:TV1:PWR:VAL", on: 1, off: 0}
   "tv":                 {pv: "HES:LR:TV1:PWR:VAL", on: 1, off: 0}
   "television":         {pv: "HES:LR:TV1:PWR:VAL", on: 1, off: 0}
-  "mute":               {pv: "HES:LR:TV1:MUTE:VAL", on: 1, off: 1}
-  "netflix":            {pv: "HES:LR:TV1:APP:VAL", on: "netflix", off: "netflix"}
-  "youtube":            {pv: "HES:LR:TV1:APP:VAL", on: "youtube", off: "youtube"}
+  "mute":               {pv: "HES:LR:TV1:MUTE:VAL", on: 1, off: 0}
+  "unmute":             {pv: "HES:LR:TV1:MUTE:VAL", on: 0, off: 1}
+  "tv volume":          {pv: "HES:LR:TV1:VOL:STEP", on: 3, off: -3}
+  "netflix":            {pv: "HES:LR:TV1:APP:VAL", on: "Netflix", off: "Netflix"}
+  "youtube":            {pv: "HES:LR:TV1:APP:VAL", on: "YouTube", off: "YouTube"}
