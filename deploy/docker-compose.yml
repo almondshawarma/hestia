@@ -73,6 +73,25 @@ services:
     command: ["python", "switch_ioc.py"]
     depends_on: [hestia-mqtt]
 
+  # Living-room TV IOC (HES:LR:TV1:*, Samsung Tizen). Same image as the puck IOC — needs samsungtvws
+  # (in ioc/requirements.txt). Host networking is required so Wake-on-LAN magic packets broadcast on
+  # the LAN. The pairing token persists in a named volume (never in the image); host-specific CA port
+  # (a distinct EPICS_CA_SERVER_PORT so it coexists with puck 5064 / printer 5075 / switch 5076) and
+  # HESTIA_TV_CONTROL go in docker-compose.override.yml. See ioc/tv_ioc.py.
+  hestia-ioc-tv:
+    build: ../ioc
+    image: hestia/ioc:latest
+    restart: unless-stopped
+    network_mode: host              # Wake-on-LAN broadcast + Channel Access need host networking
+    env_file: [./.env]              # HESTIA_TV_MAC (+ optional HESTIA_TV_HOST); no cloud creds
+    environment:
+      HESTIA_TV_HOST: "192.168.8.55"       # reserve this lease on the router
+      HESTIA_TV_TOKEN_FILE: "/data/.tv_token"
+    volumes:
+      - hestia_tv_token:/data         # persist the on-TV pairing token across restarts
+    command: ["python", "tv_ioc.py", "--tv"]
+
 volumes:
   hestia_mqtt_data:
   hestia_mqtt_log:
+  hestia_tv_token:
