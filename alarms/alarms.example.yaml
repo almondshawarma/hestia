@@ -1,0 +1,42 @@
+# Hestia alarm rules — evaluated by alarms/alarm_bot.py, notified to Discord.
+# Copy to alarms.yaml (gitignored) and tune. The webhook URL is NOT here — it comes from the
+# HESTIA_DISCORD_WEBHOOK env var (never commit a webhook URL; it's a write credential).
+#
+# Each rule: name, pv, when ("<op> <number>": == != > < >= <=), severity (info|warning|critical),
+# message, and optional `for:` debounce (e.g. 15s, 2m) so a brief blip doesn't page you.
+
+rules:
+  # --- 3D printer (Centauri CC2) ---
+  - name: printer-exception
+    pv: HES:LR:PRINT1:ALM
+    when: "== 1"
+    severity: critical
+    message: "Printer reported an exception."
+
+  - name: printer-filament-runout
+    pv: HES:LR:PRINT1:FIL
+    when: "== 0"
+    for: 15s
+    severity: warning
+    message: "Filament not detected on the Centauri."
+
+  - name: nozzle-overtemp
+    pv: HES:LR:PRINT1:NOZ:RBV
+    when: "> 260"
+    severity: critical
+    message: "Nozzle over 260 C — possible thermal runaway."
+
+  # --- environment ---
+  - name: living-room-hot
+    pv: HES:LR:BME1:TEMP
+    when: "> 30"
+    for: 60s
+    severity: warning
+    message: "Living room over 30 C."
+
+  - name: loud-living-room
+    pv: HES:LR:MIC1:LVL
+    when: "> 0.85"
+    for: 5s
+    severity: info
+    message: "Sustained loud noise in the living room."

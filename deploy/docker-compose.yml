@@ -126,6 +126,22 @@ services:
       - ../bots/policy.yaml:/app/policy.yaml:ro
     depends_on: [hestia-ioc-puck]
 
+  # Alarm bot — polls PVs, posts threshold breaches to #alerts via the bot token (REST-only, so no
+  # gateway clash with hestia-bot). Rules in alarms.yaml (mounted). See alarms/.
+  hestia-alarms:
+    build: ../alarms
+    image: hestia/alarms:latest
+    restart: unless-stopped
+    network_mode: host
+    env_file: [./.env]              # HESTIA_DISCORD_TOKEN, HESTIA_GUILD_ID
+    environment:
+      EPICS_CA_ADDR_LIST: "192.168.8.10 192.168.8.10:5075 192.168.8.10:5076 192.168.8.10:5077"
+      EPICS_CA_AUTO_ADDR_LIST: "no"
+      HESTIA_ALERTS_CHANNEL: "alerts"
+    volumes:
+      - ../alarms/alarms.yaml:/app/alarms.yaml:ro
+    depends_on: [hestia-ioc-puck]
+
 volumes:
   hestia_mqtt_data:
   hestia_mqtt_log:
