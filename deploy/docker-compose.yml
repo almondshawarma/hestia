@@ -91,6 +91,25 @@ services:
       - hestia_tv_token:/data         # persist the on-TV pairing token across restarts
     command: ["python", "tv_ioc.py", "--tv"]
 
+  # Live PV dashboard (read-only mirror + switch toggles), themed to match the Helios homepage.
+  # Bridge-networked so it can publish :8097; reaches the IOCs by unicast CA to the Mango-LAN IP.
+  # Its EPICS_CA_ADDR_LIST (in the override) must list every IOC's CA port. See web/pvdash/.
+  hestia-web:
+    build:
+      context: ..
+      dockerfile: web/pvdash/Dockerfile
+    image: hestia/pvdash:latest
+    restart: unless-stopped
+    ports:
+      - "8097:8097"
+    environment:
+      EPICS_CA_ADDR_LIST: "192.168.8.10"
+      EPICS_CA_AUTO_ADDR_LIST: "no"
+      # The web imports the IOC modules for their PV lists, so it must agree on the printer's area
+      # (printer_ioc.py defaults to RMA); keep this in sync with hestia-ioc-printer's HESTIA_PRINTER_AREA.
+      HESTIA_PRINTER_AREA: "LR"
+    depends_on: [hestia-ioc-puck]
+
 volumes:
   hestia_mqtt_data:
   hestia_mqtt_log:

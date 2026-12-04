@@ -1,0 +1,2 @@
+# Hestia PV dashboard — reads Channel Access, serves a tiny HTTP page (stdlib http.server).
+caproto>=1.1

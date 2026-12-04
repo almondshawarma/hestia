@@ -79,6 +79,10 @@ set `EPICS_CA_ADDR_LIST=127.0.0.1` so the client searches localhost (the IOC bin
   they're GC'd and silently stop delivering.
 - **caproto's threading-client monitors don't deliver on Windows** (the sync client behind
   `caget`/`camonitor` is fine). The GUI **polls reads** instead. Don't "fix" it back to subscribe.
+- **caproto's threading-client `search` thread can die silently** (an uncaught
+  `CaprotoTimeoutError` when a circuit is slow to open, e.g. the host stalls), and after that every
+  dropped PV stays disconnected forever. Long-lived clients need a watchdog that rebuilds the
+  `Context` (see `web/pvdash/pv_web.py`'s poller).
 - **A caproto server must advertise a real, stable IP — never `0.0.0.0`** (clients discard it), and
   a **single** interface (multi-interface causes "found on multiple servers" and breaks monitors).
   Local default is loopback; the client's `EPICS_CA_ADDR_LIST` must match where the server binds.
