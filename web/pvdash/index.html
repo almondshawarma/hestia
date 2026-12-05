@@ -109,6 +109,14 @@ nav{position:fixed;top:0;left:0;right:0;height:var(--nav-h);z-index:100;border-b
 .gopen{display:inline-block;margin:1rem 0 0;font-family:var(--font-mono);font-size:11px;color:var(--field-blue-bright);text-decoration:none;letter-spacing:.06em}
 .gopen:hover{color:var(--amber)}
 .empty{font-family:var(--font-mono);font-size:12px;color:var(--white-muted);padding:2rem 0}
+.log{width:100%;border-collapse:collapse;font-family:var(--font-mono);font-size:11px}
+.log th{text-align:left;font-weight:400;color:var(--white-muted);letter-spacing:.1em;text-transform:uppercase;font-size:9px;padding:.3rem .5rem .3rem 0}
+.log td{padding:.3rem .5rem .3rem 0;border-top:1px solid var(--border);color:var(--white-dim);white-space:nowrap}
+.log td.pv{color:var(--white)}
+.log .v-confirmed,.log .v-sent{color:var(--muted-teal)}
+.log .v-refused,.log .v-error{color:#a24b57}
+.log .v-unconfirmed,.log .v-pending{color:#d9b07a}
+.logwrap{overflow-x:auto}
 footer{border-top:1px solid var(--border);margin-top:3rem;padding:2rem}
 .footer-inner{max-width:var(--max-w);margin:0 auto;display:flex;justify-content:space-between;flex-wrap:wrap;gap:1rem;
   font-family:var(--font-mono);font-size:10px;color:var(--white-muted);letter-spacing:.1em;text-transform:uppercase}
@@ -134,7 +142,13 @@ footer{border-top:1px solid var(--border);margin-top:3rem;padding:2rem}
     <span class="hint" id="pvhint"></span>
   </div>
   <div id="areas"></div>
-  <div class="empty" id="empty" hidden>No PVs reachable. Is an IOC running, and is EPICS_CA_ADDR_LIST pointed at it?</div>
+  <div class="empty" id="empty" hidden>No PVs reachable. Is the gateway running, and an IOC behind it?</div>
+
+  <div id="logsection" hidden>
+    <div class="section-label">Recent commands</div>
+    <div class="logwrap"><table class="log"><thead><tr><th>time</th><th>who</th><th>via</th><th>pv</th><th>value</th><th>result</th><th>readback</th></tr></thead>
+    <tbody id="logrows"></tbody></table></div>
+  </div>
 
   <div id="gsection" hidden>
     <div class="section-label">History · Grafana</div>
@@ -372,10 +386,32 @@ async function tick(){
   applyFilter();
   document.getElementById('pvcount').textContent = `${names.length} PVs`;
   document.getElementById('pvhint').textContent = `${liveCount} live · updated ${new Date().toLocaleTimeString()}`;
-  conn.className = 'status online'; conn.innerHTML = `<span class="dot"></span>${liveCount} live`;
+  if (data.control === 'unavailable'){
+    // the gateway is down: these are the last values we were shown, and writes will fail
+    conn.className = 'status offline'; conn.innerHTML = '<span class="dot"></span>control down · last values';
+  } else {
+    conn.className = 'status online'; conn.innerHTML = `<span class="dot"></span>${liveCount} live`;
+  }
   document.getElementById('foot').textContent = new Date().toLocaleTimeString();
 }
 tick(); setInterval(tick, 1500);
+
+// The changelog: every command anyone sent, as far as you're allowed to see it (yours, plus
+// everything in the areas you can see). The gateway filters it; the page only draws it.
+async function loadLog(){
+  let j;
+  try { j = await (await fetch('/api/log', {cache:'no-store'})).json(); } catch { return; }
+  const rows = (j.entries || []).map(e => {
+    const t = new Date(e.ts * 1000).toLocaleTimeString();
+    const rbv = e.rbv === null || e.rbv === undefined ? '' : fmt(e.rbv);
+    return `<tr title="${esc(e.reason || '')}"><td>${t}</td><td>${esc(e.person)}</td><td>${esc(e.frontend)}</td>`
+      + `<td class="pv">${esc(e.pv)}</td><td>${fmt(e.value)}</td>`
+      + `<td class="v-${esc(e.verdict)}">${esc(e.verdict)}</td><td>${rbv}</td></tr>`;
+  });
+  document.getElementById('logrows').innerHTML = rows.join('');
+  document.getElementById('logsection').hidden = rows.length === 0;
+}
+loadLog(); setInterval(loadLog, 5000);
 
 // Who am I? The server filters PVs itself (rooms are private to owners); this only labels the
 // view and decides whether to embed Grafana, which only owners can reach on the tailnet.

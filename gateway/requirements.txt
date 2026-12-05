@@ -1,0 +1,4 @@
+# Hestia write gateway: Channel Access client + the policy file. HTTP and SQLite are stdlib.
+caproto>=1.1
+pyyaml
+# tests only (pip install pytest; python -m pytest gateway)

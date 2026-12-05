@@ -1,10 +1,7 @@
-# Build from the REPO ROOT so the PV list can be imported from ioc/ (one source of truth):
-#   docker build -f web/pvdash/Dockerfile -t hestia/pvdash .
+# Hestia PV dashboard: a thin front-end for the write gateway, stdlib only (no Channel Access).
+#   docker build -f web/pvdash/Dockerfile -t hestia/pvdash .      (from the repo root)
 FROM python:3.12-slim
-WORKDIR /app
-COPY web/pvdash/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-COPY ioc/ ./ioc/
-COPY web/pvdash/ ./web/pvdash/
 WORKDIR /app/web/pvdash
+COPY web/pvdash/ ./
+ENV PYTHONUNBUFFERED=1
 CMD ["python", "pv_web.py"]

@@ -94,10 +94,43 @@ services:
       - hestia_tv_token:/data         # persist the on-TV pairing tokens (.tv_token, .tv_ipc_token)
     command: ["python", "tv_ioc.py", "--tv"]
 
-  # Live PV dashboard (every PV + controls for switches, the TV and the LCDs; see writable_names() in
-  # web/pvdash/pv_web.py), themed to match the Helios homepage.
-  # Bridge-networked so it can publish :8097; reaches the IOCs by unicast CA to the Mango-LAN IP.
-  # Its EPICS_CA_ADDR_LIST (in the override) must list every IOC's CA port. See web/pvdash/.
+  # Write gateway: the ONE path for reading and writing PVs from the web (and, next, the bot and the
+  # MCP). It holds the Channel Access client, applies bots/policy.yaml `people:`, paces the servos,
+  # waits for each readback and records every command in SQLite. See gateway/README.md.
+  # Bridge-networked; reaches the IOCs by unicast CA to the Mango-LAN IP, every IOC's port listed.
+  hestia-gateway:
+    build:
+      context: ..
+      dockerfile: gateway/Dockerfile
+    image: hestia/gateway:latest
+    restart: unless-stopped
+    ports:
+      # LOOPBACK ONLY (design R12a): host-networked front-ends (bot, MCP) reach it on 127.0.0.1:8098,
+      # the web reaches it on the compose network as hestia-gateway:8098. Never 0.0.0.0.
+      - "127.0.0.1:8098:8098"
+    environment:
+      EPICS_CA_ADDR_LIST: "192.168.8.10 192.168.8.10:5075 192.168.8.10:5076 192.168.8.10:5077"
+      EPICS_CA_AUTO_ADDR_LIST: "no"
+      HESTIA_GW_BIND: "0.0.0.0"     # inside the container; the publish above keeps it on loopback
+      HESTIA_POLICY: "/policy/policy.yaml"
+      HESTIA_GW_DB: "/data/gateway.db"
+      # One secret per front-end, from the gitignored deploy/.env (interpolated here, so the
+      # gateway doesn't get the whole .env). Unset = that front-end gets 401.
+      HESTIA_GW_SECRET_WEB: "${HESTIA_GW_SECRET_WEB:-}"
+      HESTIA_GW_SECRET_BOT: "${HESTIA_GW_SECRET_BOT:-}"
+      HESTIA_GW_SECRET_MCP: "${HESTIA_GW_SECRET_MCP:-}"
+      # The PV list is imported from the IOC modules, so the printer's area must match its IOC's.
+      HESTIA_PRINTER_AREA: "LR"
+    volumes:
+      # The DIRECTORY, not the file: a single-file bind mount pins the old inode, so an editor that
+      # saves by replacing the file would leave the gateway reading the stale policy forever.
+      - ../bots:/policy:ro
+      - hestia_gateway_data:/data   # the changelog (back this up)
+    depends_on: [hestia-ioc-puck]
+
+  # Live PV dashboard, themed to match the Helios homepage. A thin front-end for the gateway: it
+  # passes on who the person is (from `tailscale serve`) and draws what the gateway answers. It
+  # holds no Channel Access client. See web/pvdash/.
   hestia-web:
     build:
       context: ..
@@ -110,15 +143,9 @@ services:
       # header. NB a ports entry in the override is APPENDED, not replaced, so don't add one there.
       - "127.0.0.1:8097:8097"
     environment:
-      EPICS_CA_ADDR_LIST: "192.168.8.10"
-      EPICS_CA_AUTO_ADDR_LIST: "no"
-      # Tailscale logins that see + control every area (rooms included). Set in the gitignored
-      # deploy/.env; unset = nobody is an owner and everyone gets the shared-area view (fail closed).
-      HESTIA_WEB_OWNERS: "${HESTIA_WEB_OWNERS:-}"
-      # The web imports the IOC modules for their PV lists, so it must agree on the printer's area
-      # (printer_ioc.py defaults to RMA); keep this in sync with hestia-ioc-printer's HESTIA_PRINTER_AREA.
-      HESTIA_PRINTER_AREA: "LR"
-    depends_on: [hestia-ioc-puck]
+      HESTIA_GATEWAY_URL: "http://hestia-gateway:8098"
+      HESTIA_GW_SECRET_WEB: "${HESTIA_GW_SECRET_WEB:-}"
+    depends_on: [hestia-gateway]
 
   # Discord control bot — role-gated PV control (+ apartment alerts). Host-net for the Discord
   # gateway + Channel Access. Token in ./.env; policy.yaml mounted (kept out of the image). See bots/.
@@ -156,3 +183,4 @@ volumes:
   hestia_mqtt_data:
   hestia_mqtt_log:
   hestia_tv_token:
+  hestia_gateway_data:

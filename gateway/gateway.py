@@ -1,0 +1,480 @@
+#!/usr/bin/env python3
+"""Hestia write gateway: the one path by which the web, the Discord bot and the MCP read and write
+PVs. Each front-end authenticates its user its own way; the gateway applies ONE policy, paces the
+hardware, waits for the readback, and records every attempt against the person who made it.
+
+    front-end ──HTTP, loopback──▶ gateway ──Channel Access──▶ IOCs ──MQTT──▶ devices
+      web  (tailscale serve login)    │ policy: bots/policy.yaml `people:` (access.py)
+      bot  (Discord user id)          │ pacing: one FIFO lane per hardware class (pacing.py)
+      mcp  (the person's own token)   │ log:    SQLite, every attempt (changelog.py)
+
+The approved design (tier 2) lives in the private homelab repo, docs/design/hestia-write-gateway.md;
+R-numbers below refer to its requirements.
+
+API (all JSON; every call but /health needs `Authorization: Bearer <front-end secret>`, and says
+who the user is in `X-Hestia-User`: a tailscale login, a Discord id, or the person's MCP token):
+
+    GET  /pvs[?names=a,b]   values the person may see + which of them they may write   (R4)
+    GET  /whoami            the person the claim resolves to
+    POST /write {pv,value}  -> verdict confirmed | unconfirmed | sent | refused | error  (R7)
+    GET  /log[?limit=n]     changelog entries the person may see                       (R9)
+    GET  /health            operational | partly | not, with reasons                   (R16)
+
+    HESTIA_GW_SECRET_WEB=... HESTIA_GW_SECRET_BOT=... HESTIA_GW_SECRET_MCP=... \
+    HESTIA_POLICY=bots/policy.yaml EPICS_CA_ADDR_LIST="127.0.0.1 ..." python gateway/gateway.py
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import sqlite3
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Callable
+from urllib.parse import parse_qs, urlparse
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(REPO / "ioc"))
+
+from caproto import ChannelType  # noqa: E402
+
+from access import (UNKNOWN, People, Person, PolicyError, coerce, parts,  # noqa: E402
+                    verdict, visible, writable_kind)
+from changelog import Changelog  # noqa: E402
+from pacing import Lane, RateLimiter  # noqa: E402
+
+PUT_TIMEOUT_S = 5.0       # a TV putter waits on the TV (~1-2 s) before it answers
+RBV_POLL_S = 0.1
+CA_STALE_S = 30.0         # no good CA read this long -> partly operational
+QUEUE_STUCK_S = 30.0      # a lane's head item waiting this long -> partly operational
+REBUILD_S = 60.0          # no good CA read this long -> rebuild the caproto Context
+# How long each class of device gets to report back before the answer is `unconfirmed` (R7).
+RBV_TIMEOUT_S = {"switch": 5.0, "tv": 8.0, "lcd": 5.0}
+
+_CHAR_TYPES = (ChannelType.CHAR, ChannelType.TIME_CHAR)
+
+
+# --- values ------------------------------------------------------------------------------------
+def _jsonable(o):
+    """json.dumps fallback: numpy scalars -> native numbers, anything else -> str."""
+    if hasattr(o, "item"):
+        try:
+            return o.item()
+        except Exception:  # noqa: BLE001
+            pass
+    return str(o)
+
+
+def _decode(v):
+    return v.decode("latin-1", "ignore").rstrip("\x00") if isinstance(v, (bytes, bytearray)) else v
+
+
+def _scalar(v):
+    """Flatten caproto's value (ndarray / DbrStringArray / bytes) into a JSON-friendly scalar."""
+    v = _decode(v)
+    if isinstance(v, (str, int, float, bool)) or v is None:
+        return v
+    if hasattr(v, "tolist"):
+        v = v.tolist()
+    if hasattr(v, "__len__") and hasattr(v, "__getitem__"):
+        seq = list(v)
+        return _scalar(seq[0]) if len(seq) == 1 else [_scalar(x) for x in seq]
+    return v
+
+
+def _value(r):
+    """A read's value. CHAR waveforms (long strings like TV1:APPS) arrive as uint8 arrays."""
+    if r.data_type in _CHAR_TYPES:
+        return bytes(bytearray(r.data)).split(b"\x00", 1)[0].decode("utf-8", "ignore")
+    return _scalar(r.data)
+
+
+# --- readback: what counts as the device confirming a write (R7) -------------------------------
+@dataclass(frozen=True)
+class Readback:
+    pv: str                                   # the PV that reports what the device did
+    match: Callable[[object, object], bool]   # (readback, readback before the write) -> confirmed?
+    timeout: float
+    needs_before: bool = False
+
+
+def _as_int(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def readback_for(pv: str, data) -> Readback | None:
+    """The readback that confirms a write to `pv`, or None when the device reports nothing (then
+    the answer is `sent`, never `confirmed`). A readback only ever comes from the device: an IOC
+    echo of the command doesn't count (switch RBVs are the flipper's own MQTT echo)."""
+    p = parts(pv)
+    base, dev, sig = ":".join(p[:3]), p[2], ":".join(p[3:])
+    want = data[0] if isinstance(data, list) else data
+    if dev == "SW":
+        return Readback(f"{base}:{p[3]}:RBV", lambda v, _b: _as_int(v) == want, RBV_TIMEOUT_S["switch"])
+    if dev.startswith("TV"):
+        t = RBV_TIMEOUT_S["tv"]
+        if sig in ("PWR:VAL", "MUTE:VAL"):
+            return Readback(f"{base}:{sig[:-4]}:RBV", lambda v, _b: _as_int(v) == want, t)
+        if sig in ("SRC:VAL", "APP:VAL"):
+            return Readback(f"{base}:{sig[:-4]}:RBV",
+                            lambda v, _b: str(v).casefold() == str(want).casefold(), t)
+        if sig == "VOL:STEP" and want:
+            # a nudge has no target value: confirmed when the volume moves (at 0 or 100 it can't,
+            # and the honest answer is then `unconfirmed`)
+            return Readback(f"{base}:VOL:RBV", lambda v, b: v is not None and v != b, t, needs_before=True)
+        return None                            # KEY:VAL (Samsung keys report nothing), VOL:STEP 0
+    if dev.startswith("LCD"):
+        return Readback(f"{base}:STAT",
+                        lambda v, _b: str(v) == want or (want == "" and str(v) in ("", "IDLE")),
+                        RBV_TIMEOUT_S["lcd"])
+    return None
+
+
+def pace_class(pv: str) -> str | None:
+    p = parts(pv)
+    if len(p) == 5 and p[2] == "SW" and p[4] == "VAL":
+        return "switch"
+    if len(p) >= 4 and p[2].startswith("TV") and ":".join(p[3:]) == "KEY:VAL":
+        return "tv_key"
+    return None
+
+
+# --- the gateway -------------------------------------------------------------------------------
+class Gateway:
+    def __init__(self, *, policy_path: str | Path, db_path: str | Path, secrets: dict[str, str],
+                 names: list[str], switch_gap_s: float = 3.0, tv_key_gap_s: float = 1.0,
+                 rate_limit: int = 20, rate_window_s: float = 60.0, poll_s: float = 1.0):
+        self.names = sorted(set(names))
+        self.catalog = set(self.names)
+        self.secrets = {s: fe for fe, s in secrets.items() if s}     # secret -> front-end name
+        self.log = Changelog(db_path)
+        self.lanes = {"switch": Lane("switch", switch_gap_s), "tv_key": Lane("tv_key", tv_key_gap_s)}
+        self.limiter = RateLimiter(rate_limit, rate_window_s)
+        self.poll_s = poll_s
+        self._policy_path = Path(policy_path)
+        self._policy_lock = threading.Lock()
+        self._policy_mtime: object = object()      # never equal to a real mtime: load on first use
+        self._people: People | None = None
+        self.policy_error: str | None = None
+        self.cache: dict[str, dict] = {}
+        self.chans: dict = {}
+        self.ca_last_ok = time.time()
+
+    # --- policy (re-read whenever the file changes; invalid -> every write refused, R10) ---
+    def people(self) -> People | None:
+        with self._policy_lock:
+            try:
+                mtime: object = self._policy_path.stat().st_mtime_ns
+            except OSError:
+                mtime = None
+            if mtime != self._policy_mtime:
+                self._policy_mtime = mtime
+                try:
+                    self._people, self.policy_error = People.load(self._policy_path), None
+                    print(f"[gateway] policy loaded: {len(self._people.people)} people", flush=True)
+                except PolicyError as exc:
+                    self._people, self.policy_error = None, str(exc)
+                    print(f"[gateway] POLICY INVALID, refusing every write: {exc}", flush=True)
+            return self._people
+
+    def person(self, frontend: str, claim: str | None) -> Person:
+        people = self.people()
+        return people.resolve(frontend, claim) if people else UNKNOWN   # bad policy: shared only
+
+    # --- Channel Access: one client, polled for reads, used for writes -------------------------
+    def start(self) -> "Gateway":
+        self.people()
+        threading.Thread(target=self._poller, name="ca-poller", daemon=True).start()
+        return self
+
+    def _connect(self):
+        from caproto.threading.client import Context
+        ctx = Context()
+        return ctx, dict(zip(self.names, ctx.get_pvs(*self.names)))
+
+    def _poller(self) -> None:
+        """Keep every channel open and the value cache fresh. Self-heals: caproto's search thread
+        can die silently (CaprotoTimeoutError while a circuit is slow), after which a dropped PV
+        never comes back, so a dead thread or REBUILD_S without a good read rebuilds the Context."""
+        ctx, self.chans = self._connect()
+        units: dict[str, str] = {}
+        while True:
+            for name, chan in list(self.chans.items()):
+                try:
+                    if not chan.connected:
+                        raise ConnectionError(name)   # don't block the sweep on a dead IOC
+                    r = chan.read(data_type="time", timeout=1.0)
+                    self.ca_last_ok = time.time()
+                    if name not in units:
+                        try:
+                            units[name] = _decode(getattr(chan.read(data_type="control").metadata,
+                                                          "units", "")) or ""
+                        except Exception:  # noqa: BLE001
+                            units[name] = ""
+                    self.cache[name] = {"value": _value(r), "units": units.get(name, ""),
+                                        "severity": int(r.metadata.severity),
+                                        "connected": True, "ts": time.time()}
+                except Exception:  # noqa: BLE001
+                    prev = self.cache.get(name, {})
+                    self.cache[name] = {"value": prev.get("value"), "units": prev.get("units", ""),
+                                        "severity": 3, "connected": False, "ts": time.time()}
+            t = getattr(ctx, "_process_search_results_thread", None)   # private; absent -> fine
+            dead = t is not None and not t.is_alive()
+            if dead or time.time() - self.ca_last_ok > REBUILD_S:
+                print(f"[gateway] CA client wedged ({'search thread died' if dead else 'no good read'})"
+                      "; rebuilding the Context", flush=True)
+                try:
+                    ctx.disconnect(wait=False)
+                except Exception:  # noqa: BLE001
+                    pass
+                ctx, self.chans = self._connect()
+                self.ca_last_ok = time.time()
+            time.sleep(self.poll_s)
+
+    def _read_now(self, pv: str):
+        """A fresh read (value, severity, ts) of one PV, or (None, 3, None) if it can't be read."""
+        chan = self.chans.get(pv)
+        if chan is None or not chan.connected:
+            return None, 3, None
+        try:
+            r = chan.read(data_type="time", timeout=1.0)
+            return _value(r), int(r.metadata.severity), float(r.metadata.timestamp)
+        except Exception:  # noqa: BLE001
+            return None, 3, None
+
+    # --- reads (R4) ----------------------------------------------------------------------------
+    def view(self, person: Person, only: set[str] | None = None) -> dict:
+        pvs = {n: v for n, v in list(self.cache.items())
+               if visible(person, n) and (only is None or n in only)}
+        return {"server_time": time.time(), "pvs": pvs,
+                "writable": sorted(n for n in self.names if writable_kind(n) and visible(person, n)
+                                   and (only is None or n in only)),
+                "person": person.name, "owner": person.owner}
+
+    # --- writes (R1, R3, R5-R8, R10, R14) -------------------------------------------------------
+    def write(self, frontend: str, claim: str | None, pv, value) -> tuple[int, dict]:
+        people = self.people()
+        person = people.resolve(frontend, claim) if people else UNKNOWN
+
+        def answer(code: int, verdict_: str, reason: str = "", row: int | None = None, **extra):
+            ok = verdict_ in ("confirmed", "sent")
+            return code, {"ok": ok, "verdict": verdict_, "pv": pv, "value": value,
+                          "error": None if ok else reason, "id": row, **extra}
+
+        def refuse(reason: str, code: int = 403, verdict_: str = "refused"):
+            try:
+                row = self.log.record(person, frontend, str(pv), value, verdict_, reason)
+            except sqlite3.Error:
+                row = None
+            return answer(code, verdict_, reason, row)
+
+        if people is None:
+            return refuse(f"control unavailable: policy invalid ({self.policy_error})", 503)
+        if not isinstance(pv, str) or pv not in self.catalog:
+            return refuse("unknown PV", 404)
+        allowed, why = verdict(person, pv)
+        if not allowed:
+            return refuse(why)
+        try:
+            data = coerce(pv, value)
+        except ValueError as exc:
+            return refuse(f"bad value: {exc}", 400)
+        if not self.limiter.allow(person.name, time.monotonic()):
+            return refuse(f"rate limit: over {self.limiter.limit} writes in "
+                          f"{self.limiter.window_s:g} s", 429)
+        chan = self.chans.get(pv)
+        if chan is None or not chan.connected:
+            return refuse("device offline", 503, "error")
+        try:
+            row = self.log.begin(person, frontend, pv, value)   # no log, no action
+        except sqlite3.Error as exc:
+            return answer(503, "refused", f"log unavailable, so no action ({exc})")
+
+        rb = readback_for(pv, data)
+        before = self._read_now(rb.pv)[0] if rb and rb.needs_before else None
+        t0 = time.monotonic()
+        lane = self.lanes.get(pace_class(pv) or "")
+
+        def put():
+            chan.write(data, wait=True, timeout=PUT_TIMEOUT_S)
+            return time.monotonic()
+
+        try:
+            if lane is None:
+                put_at = put()
+            else:
+                budget = (lane.depth() + 2) * (lane.gap_s + PUT_TIMEOUT_S)
+                put_at = lane.submit(put).result(timeout=budget)
+        except Exception as exc:  # noqa: BLE001
+            self.log.finish(row, "error", f"put failed: {exc!r}")
+            return answer(502, "error", f"put failed: {exc!r}", row)
+        put_s = round(put_at - t0, 3)
+
+        if rb is None:
+            self.log.finish(row, "sent")
+            return answer(200, "sent", "", row, put_s=put_s)
+        deadline = time.monotonic() + rb.timeout
+        rbv, sev, ts = None, 3, None
+        while True:
+            rbv, sev, ts = self._read_now(rb.pv)
+            if sev < 3 and rb.match(rbv, before):      # INVALID is "no idea", never a confirmation
+                self.log.finish(row, "confirmed", "", rbv, sev, ts)
+                return answer(200, "confirmed", "", row, rbv=rbv, severity=sev, put_s=put_s)
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(RBV_POLL_S)
+        reason = f"{rb.pv} didn't confirm within {rb.timeout:g} s"
+        self.log.finish(row, "unconfirmed", reason, rbv, sev, ts)
+        return answer(200, "unconfirmed", reason, row, rbv=rbv, severity=sev, put_s=put_s)
+
+    # --- self-status (R16) ----------------------------------------------------------------------
+    def health(self) -> dict:
+        down, degraded = [], []
+        if self.people() is None:
+            down.append(f"policy invalid: {self.policy_error}")
+        ok, why = self.log.healthy()
+        if not ok:
+            down.append(why)
+        stale = time.time() - self.ca_last_ok
+        if stale > CA_STALE_S:
+            degraded.append(f"Channel Access: no good read in {stale:.0f} s")
+        for name, lane in self.lanes.items():
+            if lane.head_age() > QUEUE_STUCK_S:
+                degraded.append(f"{name} queue stuck for {lane.head_age():.0f} s")
+        status = "not" if down else "partly" if degraded else "operational"
+        return {"status": status, "reasons": down + degraded, "ts": time.time()}
+
+
+# --- HTTP --------------------------------------------------------------------------------------
+MAX_BODY = 4096
+
+
+def make_handler(gw: Gateway):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):  # quiet
+            pass
+
+        def _frontend(self) -> str | None:
+            auth = self.headers.get("Authorization", "")
+            token = auth[7:].strip() if auth.startswith("Bearer ") else ""
+            for secret, fe in gw.secrets.items():   # compare_digest: no timing hint about secrets
+                if token and hmac.compare_digest(token.encode(), secret.encode()):
+                    return fe
+            return None
+
+        def _json(self, obj, code: int = 200):
+            body = json.dumps(obj, default=_jsonable).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            url = urlparse(self.path)
+            q = parse_qs(url.query)
+            if url.path == "/health":
+                return self._json(gw.health())
+            fe = self._frontend()
+            if fe is None:
+                return self._json({"ok": False, "error": "bad front-end credential"}, 401)
+            person = gw.person(fe, self.headers.get("X-Hestia-User"))
+            if url.path == "/pvs":
+                only = {n for n in ",".join(q.get("names", [])).split(",") if n} or None
+                return self._json(gw.view(person, only))
+            if url.path == "/whoami":
+                return self._json({"person": person.name, "owner": person.owner,
+                                   "rooms": sorted(person.rooms), "known": person is not UNKNOWN})
+            if url.path == "/log":
+                try:
+                    limit = max(1, min(1000, int(q.get("limit", ["100"])[0])))
+                except ValueError:
+                    limit = 100
+                return self._json({"entries": gw.log.entries(person, limit)})
+            return self._json({"ok": False, "error": "not found"}, 404)
+
+        def do_POST(self):
+            if urlparse(self.path).path != "/write":
+                return self._json({"ok": False, "error": "not found"}, 404)
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                if n > MAX_BODY:
+                    return self._json({"ok": False, "error": "request too large"}, 413)
+                req = json.loads(self.rfile.read(n) or b"{}")
+                if not isinstance(req, dict):
+                    raise ValueError("expected a JSON object")
+            except ValueError as exc:
+                return self._json({"ok": False, "error": f"bad request: {exc}"}, 400)
+            pv, value = req.get("pv"), req.get("value")
+            fe = self._frontend()
+            if fe is None:                       # R12b: refused AND recorded
+                try:
+                    gw.log.record(UNKNOWN, "?", str(pv), value, "refused", "bad front-end credential")
+                except sqlite3.Error:
+                    pass
+                return self._json({"ok": False, "verdict": "refused",
+                                   "error": "bad front-end credential"}, 401)
+            try:
+                code, body = gw.write(fe, self.headers.get("X-Hestia-User"), pv, value)
+            except Exception as exc:  # noqa: BLE001 (report, don't drop the connection)
+                code, body = 500, {"ok": False, "verdict": "error", "error": repr(exc)}
+            shown = body.get("rbv", "")
+            print(f"[gateway] {fe} {gw.person(fe, self.headers.get('X-Hestia-User')).name}: "
+                  f"{pv} <- {value!r}: {body.get('verdict')} {shown!r} {body.get('error') or ''}",
+                  flush=True)
+            return self._json(body, code)
+
+    return Handler
+
+
+def serve(gw: Gateway, bind: str, port: int) -> ThreadingHTTPServer:
+    srv = ThreadingHTTPServer((bind, port), make_handler(gw))
+    srv.daemon_threads = True
+    return srv
+
+
+def pv_names() -> list[str]:
+    """Every PV the IOCs serve (imported from the IOC modules: one source of truth)."""
+    names: list[str] = []
+    for mod in ("puck_ioc", "printer_ioc", "switch_ioc", "tv_ioc"):
+        try:
+            names += __import__(mod).pv_table()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[gateway] could not list PVs from {mod}: {exc!r}", flush=True)
+    return names
+
+
+def main() -> None:
+    env = os.environ.get
+    secrets = {fe: env(f"HESTIA_GW_SECRET_{fe.upper()}", "") for fe in ("web", "bot", "mcp")}
+    gw = Gateway(
+        policy_path=env("HESTIA_POLICY", str(REPO / "bots" / "policy.yaml")),
+        db_path=env("HESTIA_GW_DB", str(HERE / "gateway.db")),
+        secrets=secrets, names=pv_names(),
+        switch_gap_s=float(env("HESTIA_SWITCH_GAP_S", "3.0")),
+        # PLACEHOLDER until the key-timing experiment sets it (see the design's "Experiment").
+        tv_key_gap_s=float(env("HESTIA_TV_KEY_GAP_S", "1.0")),
+        rate_limit=int(env("HESTIA_RATE_LIMIT", "20")),
+    ).start()
+    bind, port = env("HESTIA_GW_BIND", "127.0.0.1"), int(env("HESTIA_GW_PORT", "8098"))
+    missing = [fe for fe, s in secrets.items() if not s]
+    print(f"[gateway] {len(gw.names)} PVs; serving {bind}:{port}; front-ends "
+          f"{sorted(gw.secrets.values()) or 'NONE'}"
+          f"{f' (no secret for {missing}: they get 401)' if missing else ''}; "
+          f"EPICS_CA_ADDR_LIST={env('EPICS_CA_ADDR_LIST', '(default)')}", flush=True)
+    serve(gw, bind, port).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

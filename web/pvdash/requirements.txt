@@ -1,2 +1,2 @@
-# Hestia PV dashboard — reads Channel Access, serves a tiny HTTP page (stdlib http.server).
-caproto>=1.1
+# Hestia PV dashboard: stdlib only. It talks HTTP to the write gateway (gateway/), which holds
+# the Channel Access client, the policy and the changelog.

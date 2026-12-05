@@ -1,0 +1,72 @@
+# Hestia write gateway
+
+The one path by which front-ends read and write PVs. Each front-end proves who its user is in its
+own way; the gateway applies **one policy**, **paces** the hardware, **waits for the readback**, and
+**records every attempt** against the person who made it.
+
+```
+front-end ──HTTP, loopback──▶ gateway ──Channel Access──▶ IOCs ──MQTT──▶ devices
+  web  (tailscale serve login)    │ access.py     who may see / write what (bots/policy.yaml people:)
+  bot  (Discord user id)          │ pacing.py     one FIFO lane per hardware class + a rate limit
+  mcp  (the person's own token)   │ changelog.py  SQLite, every attempt, before answering
+```
+
+Today the **web** goes through it. The Discord bot and the MCP still write Channel Access
+themselves and move over next; until they do, "one path" holds for the web only.
+
+## Rules
+
+1. **Kind.** Only switches (`SW:<LOAD>:VAL`), the TV's everyday controls (`TV<n>:{PWR,MUTE,APP,SRC,KEY}:VAL`,
+   `VOL:STEP`) and LCD messages (`LCD<n>:MSG`) are writable, by anyone. The printer and sensors
+   are read-only, owners included. A new device class stays read-only until it's added on purpose.
+2. **Area.** Shared areas (anything not `HES:RM<x>:`) are everyone's; a room belongs to the people
+   whose `rooms` list it, and to owners. The same rule filters reads and the log.
+3. **Values.** On/off PVs take 0 or 1, `VOL:STEP` at most ±10, text at most 39 bytes, `KEY:VAL` only
+   the generic key names (never raw vendor codes like Samsung's `KEY_FACTORY`).
+4. **Pacing.** Switch writes start ≥ 3.0 s apart across every front-end, first in first out (two
+   servos on one 5 V rail brown out the ESP32). TV keys are spaced by `HESTIA_TV_KEY_GAP_S`. The
+   plate firmware should enforce its own interlock too; this is the second layer.
+5. **Rate.** More than `HESTIA_RATE_LIMIT` (20) writes a minute from one person are refused.
+6. **Readback, not echo.** Every write answers `confirmed` (with the readback), `unconfirmed` after
+   the device class's timeout (switch 5 s, TV 8 s, LCD 5 s), `sent` (TV keys report nothing),
+   `refused` or `error`, always with the reason.
+7. **Fail closed.** A missing or invalid policy file refuses every write and says why (the file is
+   re-read when it changes; no restart needed). No log row, no action.
+
+## API
+
+All JSON. Every call but `/health` needs `Authorization: Bearer <front-end secret>`; the user is
+named in `X-Hestia-User` (a Tailscale login, a Discord id, or the person's MCP token).
+
+| Call | Answer |
+|---|---|
+| `GET /pvs[?names=a,b]` | `{pvs: {name: {value, units, severity, connected, ts}}, writable: [...], person, owner}` |
+| `GET /whoami` | `{person, owner, rooms, known}` |
+| `POST /write {pv, value}` | `{ok, verdict, pv, value, rbv?, severity?, error, id}` |
+| `GET /log[?limit=n]` | `{entries: [{id, ts, person, frontend, pv, value, verdict, reason, rbv, rbv_severity, rbv_ts}]}` |
+| `GET /health` | `{status: operational \| partly \| not, reasons: [...]}` |
+
+## Run
+
+```
+pip install -r gateway/requirements.txt
+HESTIA_POLICY=bots/policy.yaml HESTIA_GW_SECRET_WEB=dev \
+  EPICS_CA_ADDR_LIST="127.0.0.1 127.0.0.1:5076 127.0.0.1:5077" EPICS_CA_AUTO_ADDR_LIST=no \
+  python gateway/gateway.py            # 127.0.0.1:8098
+```
+
+Env: `HESTIA_POLICY`, `HESTIA_GW_DB` (SQLite file, default `gateway/gateway.db`),
+`HESTIA_GW_BIND` (default `127.0.0.1`), `HESTIA_GW_PORT` (8098),
+`HESTIA_GW_SECRET_{WEB,BOT,MCP}`, `HESTIA_SWITCH_GAP_S` (3.0), `HESTIA_TV_KEY_GAP_S` (1.0, a
+placeholder until the key-timing experiment), `HESTIA_RATE_LIMIT` (20/min).
+
+## Tests
+
+```
+pip install pytest
+python -m pytest gateway -m "not devices"     # policy, privacy, auth, fail-closed, health: seconds
+python -m pytest gateway -m devices           # starts the sim IOCs on test ports: about a minute
+```
+
+The device tests run the sim IOCs on CA ports 5164/5176/5177 and override `EPICS_CA_ADDR_LIST`,
+so they never touch the real house.

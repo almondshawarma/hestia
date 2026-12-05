@@ -45,6 +45,9 @@ calibration_local.py
 secrets.yaml
 # real Discord authz policy — commit bots/policy.example.yaml
 bots/policy.yaml
+# the write gateway's changelog: names who did what, never public
+gateway/*.db
+gateway/*.db-*
 # real alarm rules — commit alarms/alarms.example.yaml
 alarms/alarms.yaml
 # host-local deploy overrides (see docs/DEPLOYMENT.md) + their backups
