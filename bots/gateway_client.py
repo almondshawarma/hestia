@@ -1,0 +1,87 @@
+"""A front-end's client for the Hestia write gateway (gateway/gateway.py). Stdlib only.
+
+The bot and the MCP read and write PVs ONLY through this: the gateway applies the policy, paces the
+hardware, waits for the readback and logs who did what. A front-end holds no Channel Access client.
+
+    gw = GatewayClient("bot")                 # HESTIA_GATEWAY_URL, HESTIA_GW_SECRET_BOT
+    gw.write(user="123456789", pv="HES:LR:SW:LIGHT:VAL", value=1)
+    -> {"ok": True, "verdict": "confirmed", "rbv": 1, ...}
+
+`user` is how this front-end names the person: a Discord user id for the bot, the person's own
+token for the MCP. Every call raises GatewayDown if the gateway can't be reached.
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import os
+from urllib.parse import quote, urlparse
+
+CONNECT_S = 1.5        # "control unavailable" must show within 2 s (design R11)
+ANSWER_S = 90.0        # a switch write can wait out a queue of others, 3 s apart, plus its readback
+
+
+class GatewayDown(Exception):
+    """The gateway can't be reached: control is unavailable."""
+
+
+class GatewayClient:
+    def __init__(self, frontend: str, url: str | None = None, secret: str | None = None):
+        self.url = urlparse(url or os.environ.get("HESTIA_GATEWAY_URL", "http://127.0.0.1:8098"))
+        self.secret = secret if secret is not None else \
+            os.environ.get(f"HESTIA_GW_SECRET_{frontend.upper()}", "")
+
+    def _call(self, method: str, path: str, user: str | None, body: dict | None = None):
+        conn = http.client.HTTPConnection(self.url.hostname or "127.0.0.1", self.url.port or 80,
+                                          timeout=CONNECT_S)
+        try:
+            try:
+                conn.connect()
+            except OSError as exc:
+                raise GatewayDown(str(exc)) from None
+            conn.sock.settimeout(ANSWER_S)
+            headers = {"Authorization": f"Bearer {self.secret}", "Content-Type": "application/json"}
+            if user:
+                headers["X-Hestia-User"] = str(user)
+            conn.request(method, path, body=None if body is None else json.dumps(body), headers=headers)
+            r = conn.getresponse()
+            return r.status, json.loads(r.read() or b"{}")
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            raise GatewayDown(str(exc)) from None
+        finally:
+            conn.close()
+
+    def write(self, user, pv: str, value) -> dict:
+        """-> {ok, verdict: confirmed|unconfirmed|sent|refused|error, rbv?, error}"""
+        _, body = self._call("POST", "/write", user, {"pv": pv, "value": value})
+        return body
+
+    def pvs(self, user, names: list[str] | None = None) -> dict:
+        """-> {pvs: {name: {value, units, severity, connected, ts}}, writable: [...]}, filtered
+        to what this person may see. A name they may not see is simply absent."""
+        q = f"?names={quote(','.join(names))}" if names else ""
+        code, body = self._call("GET", f"/pvs{q}", user)
+        if code != 200:
+            raise GatewayDown(body.get("error") or f"HTTP {code}")
+        return body
+
+    def whoami(self, user) -> dict:
+        """-> {person, owner, rooms, known}"""
+        return self._call("GET", "/whoami", user)[1]
+
+    def log(self, user, limit: int = 20) -> list[dict]:
+        return self._call("GET", f"/log?limit={int(limit)}", user)[1].get("entries", [])
+
+
+def describe(result: dict) -> str:
+    """One line for a person: what happened to their command, and why if it didn't work."""
+    v, pv = result.get("verdict"), result.get("pv")
+    if v == "confirmed":
+        return f"✅ `{pv}` ← {result.get('value')!r} · readback `{result.get('rbv')!r}`"
+    if v == "sent":
+        return f"📨 `{pv}` ← {result.get('value')!r} sent (this device reports nothing back)"
+    if v == "unconfirmed":
+        return f"⚠️ `{pv}` ← {result.get('value')!r} sent, but the device didn't confirm: {result.get('error')}"
+    if v == "refused":
+        return f"🔒 `{pv}` refused: {result.get('error')} (logged)"
+    return f"⚠️ `{pv}` failed: {result.get('error')}"

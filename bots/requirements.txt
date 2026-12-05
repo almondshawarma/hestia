@@ -1,4 +1,4 @@
-# Hestia Discord bot — gateway client + CA control + YAML policy.
+# Hestia Discord bot: Discord client + the YAML policy (aliases, picker inventory). Reads and
+# writes go through the write gateway over HTTP (stdlib), so no Channel Access client here.
 discord.py>=2.3
-caproto>=1.1
 PyYAML>=6.0

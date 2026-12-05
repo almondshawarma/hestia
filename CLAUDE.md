@@ -56,6 +56,26 @@ Check PVs with caproto's pure-Python CLI (**no EPICS base needed**):
 `python -m caproto.commandline.get HES:LR:BME1:TEMP` (a `caget`/`camonitor` equivalent). First
 set `EPICS_CA_ADDR_LIST=127.0.0.1` so the client searches localhost (the IOC binds loopback).
 
+## Controlling devices: everything goes through the gateway
+
+**Don't scan the Obelisk's ports or `caput` to the IOCs to find "where to write."** Every command
+to a device goes through the **write gateway** (`gateway/`, read its README): one HTTP API
+(`POST /write`, `GET /pvs`, `GET /log`) that knows who you are, checks what you may touch, spaces
+servo moves so two on one plate's 5 V rail don't brown out the ESP32, waits for the device's
+readback, and logs who did what. A direct Channel Access write skips all of that, and on a real
+plate it can reset the ESP32. Ways in, by what you're building:
+
+- **Using the house:** the web dashboard (through the Tailscale share), the Discord bot, or the
+  MCP with your own token. These already speak to the gateway.
+- **A new front-end or automation:** use `bots/gateway_client.py` and ask Aman for a front-end
+  secret. Don't add a CA client to a front-end; a test fails if you do.
+- **A new device (firmware + IOC):** develop against the **sim IOCs** on your own machine
+  (`--sim`), never the deployed ones. Its PVs are read-only to everyone until a rule for its kind
+  is added to `gateway/access.py` on purpose (by PR).
+
+The gateway's tests run the sim IOCs on test-only ports and never touch the house:
+`python -m pytest gateway -m "not devices"` (seconds) / `-m devices` (about a minute).
+
 ## Conventions that matter
 
 - **PV namespace is the API.** `HES:<AREA>:<DEVICE><n>:<SIGNAL>`, **UPPERCASE**. Decide names via

@@ -1,9 +1,9 @@
-# Hestia authorization policy — the SINGLE source of truth for who may control what.
-# Consumed by the Discord bot (bots/hestia_bot.py) and the MCP (mcp/hestia_mcp.py), and eventually
-# the generator for deploy/access_security.acf. Copy to policy.yaml (gitignored) and fill in real IDs.
+# Hestia authorization policy: the SINGLE source of truth for who may see and control what.
+# Read by the write gateway (gateway/access.py: the `people:` section decides everything), and by
+# the Discord bot for its phrase `aliases:` and `/control` picker `switches:`. Eventually the
+# generator for deploy/access_security.acf. Copy to policy.yaml (gitignored), fill in real IDs.
 #
-# Model: everyone may READ every PV. WRITES require the target PV to fall within the union of the
-# scopes granted by the requester's Discord roles. Owner may do anything and approves the rest.
+# `roles:` and `approvals:` below are from before the gateway and no longer decide anything.
 
 owner_discord_id: "000000000000000000"     # Aman's Discord user id (right-click → Copy User ID)
 

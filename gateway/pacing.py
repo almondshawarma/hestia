@@ -72,6 +72,19 @@ class RateLimiter:
         """True if `person` may write now, and count this write against them; False to refuse.
         `now` is time.monotonic() seconds (passed in so tests can drive the clock).
 
-        TODO(Aman): implement. See gateway/tests/test_ratelimit.py for what it must do.
+        A sliding log: each person's deque holds the times of the writes they were ALLOWED in the
+        last `window_s` seconds. So "never more than `limit` in any window" is exact, with no burst
+        at a fixed minute boundary (a fixed window would let 2 x limit through in a second either
+        side of it). Refused attempts aren't counted: the limit is on actuations, which is what
+        wears a servo, and someone who hits it gets back in as soon as their oldest write ages out.
+        Every refusal is still in the changelog, so a hammering loop is visible there. Memory
+        stays at most `limit` timestamps per person.
         """
-        return True
+        with self._lock:
+            seen = self._seen[person]
+            while seen and now - seen[0] >= self.window_s:   # aged out of the window
+                seen.popleft()
+            if len(seen) >= self.limit:
+                return False
+            seen.append(now)
+            return True

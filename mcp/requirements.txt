@@ -1,4 +1,4 @@
-# Hestia MCP — Model Context Protocol server over Channel Access + InfluxDB.
+# Hestia MCP: Model Context Protocol server. Reads and writes go through the write gateway over
+# HTTP (bots/gateway_client.py, stdlib); history comes from InfluxDB.
 mcp>=1.0
-caproto>=1.1
 influxdb-client>=1.40

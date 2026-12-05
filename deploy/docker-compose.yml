@@ -147,21 +147,21 @@ services:
       HESTIA_GW_SECRET_WEB: "${HESTIA_GW_SECRET_WEB:-}"
     depends_on: [hestia-gateway]
 
-  # Discord control bot — role-gated PV control (+ apartment alerts). Host-net for the Discord
-  # gateway + Channel Access. Token in ./.env; policy.yaml mounted (kept out of the image). See bots/.
+  # Discord control bot: a front-end of the gateway, naming each speaker by Discord user id. Host-net
+  # so it reaches the gateway's loopback publish (127.0.0.1:8098). Token + HESTIA_GW_SECRET_BOT in
+  # ./.env; policy.yaml mounted for its aliases and picker (kept out of the image). See bots/.
   hestia-bot:
     build: ../bots
     image: hestia/bot:latest
     restart: unless-stopped
     network_mode: host
-    env_file: [./.env]              # HESTIA_DISCORD_TOKEN (+ optional HESTIA_GUILD_ID)
+    env_file: [./.env]              # HESTIA_DISCORD_TOKEN, HESTIA_GW_SECRET_BOT (+ HESTIA_GUILD_ID)
     environment:
-      EPICS_CA_ADDR_LIST: "192.168.8.10 192.168.8.10:5075 192.168.8.10:5076 192.168.8.10:5077"
-      EPICS_CA_AUTO_ADDR_LIST: "no"
+      HESTIA_GATEWAY_URL: "http://127.0.0.1:8098"
       HESTIA_POLICY: "/app/policy.yaml"
     volumes:
       - ../bots/policy.yaml:/app/policy.yaml:ro
-    depends_on: [hestia-ioc-puck]
+    depends_on: [hestia-gateway]
 
   # Alarm bot — polls PVs, posts threshold breaches to #alerts via the bot token (REST-only, so no
   # gateway clash with hestia-bot). Rules in alarms.yaml (mounted). See alarms/.
