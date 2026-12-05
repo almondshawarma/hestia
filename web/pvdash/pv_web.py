@@ -87,7 +87,7 @@ class Handler(BaseHTTPRequestHandler):
                 except GatewayDown:
                     who = {}
                 return self._json({"login": login, "name": name, "owner": bool(who.get("owner")),
-                                   "person": who.get("person")})
+                                   "person": who.get("person"), "rooms": who.get("rooms") or []})
             if path == "/api/log":
                 try:
                     code, body = gateway("GET", "/log?limit=50", login)

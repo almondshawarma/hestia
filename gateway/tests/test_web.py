@@ -62,6 +62,8 @@ def test_web_through_gateway_then_gateway_down(web_over_gateway):
     assert not any(n.startswith("HES:RMB:") for n in view["pvs"])
     _, who = _get(wport, "/api/whoami", "olive@example")
     assert who["owner"] is True and who["person"] == "olive"
+    _, who = _get(wport, "/api/whoami", "rami@example")
+    assert who["owner"] is False and who["rooms"] == ["RMA"]       # the nav shows "RMA + shared"
     code, body = _get(wport, "/api/put", "rami@example", {"pv": "HES:RMB:SW:LIGHT:VAL", "value": 1})
     assert code == 403 and body["verdict"] == "refused"
     _, log = _get(wport, "/api/log", "rami@example")

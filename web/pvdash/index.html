@@ -416,8 +416,9 @@ loadLog(); setInterval(loadLog, 5000);
 // Who am I? The server filters PVs itself (rooms are private to owners); this only labels the
 // view and decides whether to embed Grafana, which only owners can reach on the tailnet.
 fetch('/api/whoami', {cache:'no-store'}).then(r => r.json()).then(who => {
+  const rooms = (who.rooms || []).join(' + ');
   document.getElementById('who').textContent = who.owner ? `${who.name || who.login} · owner`
-    : `${who.name || who.login || 'no identity'} · shared areas`;
+    : `${who.name || who.login || 'no identity'} · ${rooms ? rooms + ' + shared' : 'shared areas'}`;
   if (who.owner) showGrafana();
 }).catch(() => {});
 
