@@ -94,7 +94,8 @@ services:
       - hestia_tv_token:/data         # persist the on-TV pairing tokens (.tv_token, .tv_ipc_token)
     command: ["python", "tv_ioc.py", "--tv"]
 
-  # Live PV dashboard (read-only mirror + switch toggles), themed to match the Helios homepage.
+  # Live PV dashboard (every PV + controls for switches, the TV and the LCDs; see writable_names() in
+  # web/pvdash/pv_web.py), themed to match the Helios homepage.
   # Bridge-networked so it can publish :8097; reaches the IOCs by unicast CA to the Mango-LAN IP.
   # Its EPICS_CA_ADDR_LIST (in the override) must list every IOC's CA port. See web/pvdash/.
   hestia-web:

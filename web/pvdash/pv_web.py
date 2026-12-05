@@ -2,8 +2,9 @@
 """Hestia PV dashboard — a live view of every Channel Access PV, themed to match the Helios homepage.
 
 A tiny stdlib HTTP server that polls the Hestia IOCs over Channel Access (caproto) and serves the
-current values as JSON; index.html polls that and renders them grouped by device. Reads only — control
-stays in the IOCs / caput. Point it at the IOC with EPICS_CA_ADDR_LIST (e.g. 192.168.8.10 on the LAN).
+current values (+ alarm severity) as JSON; index.html polls that and renders them grouped by device.
+Writes go through POST /api/put and ONLY to the allowlist in writable_names() (switches, the TV's
+everyday controls, the LCD message). Point it at the IOCs with EPICS_CA_ADDR_LIST.
 
     EPICS_CA_ADDR_LIST=192.168.8.10 python pv_web.py     # serves on :8097
 
@@ -13,11 +14,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from caproto import ChannelType
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -29,13 +33,25 @@ REBUILD_S = float(os.environ.get("HESTIA_WEB_REBUILD", "60"))  # no good read th
 
 _cache: dict = {}
 _pvs: dict = {}          # name -> caproto PV, shared from the poller so /api/put can write
-_writable: set[str] = set()  # the ONLY PVs /api/put will touch (switch setpoints)
+_writable: set[str] = set()  # the ONLY PVs /api/put will touch (see writable_names)
+
+STRING_MAX = 39        # a CA DBR_STRING holds 40 bytes including the terminator
+STEP_MAX = 10          # largest |VOL:STEP| the web will send in one write
+# The TV's everyday controls. Not VOL:VAL (absolute volume has no local path on the Samsung).
+TV_WRITABLE = {"PWR:VAL", "MUTE:VAL", "VOL:STEP", "APP:VAL", "SRC:VAL", "KEY:VAL"}
+# KEY:VAL from the web takes only the driver-neutral key names (drivers/tv/base.py GENERIC_KEYS),
+# never raw vendor codes: Samsung's include KEY_FACTORY, the service menu. Kept as a copy so the
+# web doesn't import driver code; the keypad in index.html sends a subset of these.
+WEB_KEYS = {"power", "home", "back", "up", "down", "left", "right", "enter",
+            "play", "pause", "stop", "menu", "exit"}
+_CHAR_TYPES = (ChannelType.CHAR, ChannelType.TIME_CHAR)
+_STRING_TYPES = (ChannelType.STRING, ChannelType.TIME_STRING)
 
 
 def pv_names() -> list[str]:
     """The union of PVs served by the IOCs (imported so there's one source of truth)."""
     names: list[str] = []
-    for mod in ("puck_ioc", "printer_ioc", "switch_ioc"):
+    for mod in ("puck_ioc", "printer_ioc", "switch_ioc", "tv_ioc"):
         try:
             names += __import__(mod).pv_table()
         except Exception as exc:  # noqa: BLE001
@@ -44,14 +60,37 @@ def pv_names() -> list[str]:
 
 
 def writable_names(names: list[str]) -> set[str]:
-    """Control allowlist for /api/put: switch-flipper setpoints only.
+    """Control allowlist for /api/put: the ONLY PVs anyone on the LAN/tailnet may write.
 
-    Deliberately narrow — a switch toggle is safe to expose, but printer setpoints
-    (NOZ:VAL, CMD:VAL, …) are NOT, so only ':SW:'…':VAL' PVs are writable from the web.
-    Real authorization is Channel Access access-security (deploy/*.acf); keep this server
-    on the trusted LAN/tailnet, it has no auth of its own.
+    This server has no login, so it can't apply bots/policy.yaml's per-role scopes; it can only
+    decide by *kind* of PV. Real authorization is Channel Access access-security (deploy/*.acf).
+
+    Candidates (the UI already knows how to draw each one):
+      switches  HES:<A>:SW:<LOAD>:VAL                      toggle (servo; open-loop RBV)
+      TV        HES:LR:TV1:{PWR,MUTE}:VAL                  toggle
+                HES:LR:TV1:VOL:STEP                        − / + buttons (|step| <= STEP_MAX)
+                HES:LR:TV1:{APP,SRC,KEY}:VAL               app / input pickers, remote keypad
+                (VOL:VAL is absolute and has no local path on the Samsung, so no slider)
+      LCD       HES:<A>:LCD<n>:MSG                         text box (a roommate's room, too)
+      printer   HES:LR:PRINT1:*                            never: NOZ/BED heat things, CMD stops jobs
+
+    Matched by kind, in any area and for any index, the way switches always were: a new TV or puck
+    gets the same controls without an edit here. Anything not named below stays read-only, so a
+    new device class is never writable until someone adds it on purpose.
     """
-    return {n for n in names if ":SW:" in n and n.endswith(":VAL")}
+    def allowed(n: str) -> bool:
+        p = n.split(":")                     # HES : <AREA> : <DEVICE><n> : <SIGNAL...>
+        if len(p) < 4 or p[0] != "HES":
+            return False
+        dev, sig = p[2], ":".join(p[3:])
+        if dev == "SW":                      # HES:<A>:SW:<LOAD>:VAL
+            return len(p) == 5 and p[4] == "VAL"
+        if re.fullmatch(r"TV\d+", dev):
+            return sig in TV_WRITABLE
+        if re.fullmatch(r"LCD\d+", dev):
+            return sig == "MSG"
+        return False                         # printer, sensors, anything new: read-only
+    return {n for n in names if allowed(n)}
 
 
 def _jsonable(o):
@@ -84,6 +123,30 @@ def _scalar(v):
     return v
 
 
+def _value(r):
+    """A read response's value. CHAR waveforms (long strings like TV1:APPS) arrive as a uint8
+    array; decode them to text, or the page would show a list of byte values."""
+    if r.data_type in _CHAR_TYPES:
+        return bytes(bytearray(r.data)).split(b"\x00", 1)[0].decode("utf-8", "ignore")
+    return _scalar(r.data)
+
+
+def _coerce(chan, value):
+    """Turn a JSON value into what this PV's native type takes, refusing anything malformed.
+    STRING PVs get [text] (caproto's threading client wants a list); numbers get an int."""
+    if chan.channel.native_data_type in _STRING_TYPES:
+        text = str(value if value is not None else "").strip()
+        if len(text.encode("utf-8")) > STRING_MAX:
+            raise ValueError(f"text longer than {STRING_MAX} bytes")
+        if chan.name.endswith(":KEY:VAL") and text.lower() not in WEB_KEYS:
+            raise ValueError(f"key {text!r} is not one of {', '.join(sorted(WEB_KEYS))}")
+        return [text]
+    n = int(value)
+    if chan.name.endswith(":STEP") and abs(n) > STEP_MAX:
+        raise ValueError(f"step larger than {STEP_MAX}")
+    return n
+
+
 def _connect(names: list[str]):
     """A fresh caproto Context + its PV channels."""
     from caproto.threading.client import Context
@@ -114,7 +177,14 @@ def poller(names: list[str]) -> None:
     while True:
         for name, pv in pvs.items():
             try:
-                r = pv.read(timeout=1.0)
+                if not pv.connected:
+                    # Don't block on a channel with no circuit: reads are sequential, so one IOC
+                    # that's down (20 printer PVs x 1 s timeout) would delay every other readback by
+                    # ~20 s. caproto reconnects it in the background; we just report it as down.
+                    raise ConnectionError(name)
+                # TIME read: same cost, and it carries the alarm severity, so the page can tell a
+                # readback the device reported (0) from last-known (1) or "no idea" (3, INVALID).
+                r = pv.read(data_type="time", timeout=1.0)
                 last_ok = time.time()
                 if name not in units:  # fetch EGU once
                     try:
@@ -122,12 +192,13 @@ def poller(names: list[str]) -> None:
                                                       "units", "")) or ""
                     except Exception:  # noqa: BLE001
                         units[name] = ""
-                _cache[name] = {"value": _scalar(r.data), "units": units.get(name, ""),
+                _cache[name] = {"value": _value(r), "units": units.get(name, ""),
+                                "severity": int(r.metadata.severity),
                                 "connected": bool(pv.connected), "ts": time.time()}
             except Exception:  # noqa: BLE001
                 prev = _cache.get(name, {})
                 _cache[name] = {"value": prev.get("value"), "units": prev.get("units", ""),
-                                "connected": False, "ts": time.time()}
+                                "severity": 3, "connected": False, "ts": time.time()}
         dead = not _search_alive(ctx)
         if dead or time.time() - last_ok > REBUILD_S:
             why = "search thread died" if dead else f"no PV read OK in {REBUILD_S:.0f}s"
@@ -184,9 +255,16 @@ class Handler(BaseHTTPRequestHandler):
             if chan is None:
                 self._json({"ok": False, "error": "PV not connected"}, 503)
                 return
-            chan.write(int(value), wait=True, timeout=2.0)
-            print(f"[web] PUT {pv} <- {int(value)}", flush=True)
-            self._json({"ok": True, "pv": pv, "value": int(value)})
+            try:
+                data = _coerce(chan, value)
+            except (TypeError, ValueError) as exc:
+                self._json({"ok": False, "error": f"bad value: {exc}"}, 400)
+                return
+            # A TV putter waits on the TV (~1-2 s) before it answers, so allow longer than a servo.
+            chan.write(data, wait=True, timeout=5.0)
+            shown = data[0] if isinstance(data, list) else data
+            print(f"[web] PUT {pv} <- {shown!r}", flush=True)
+            self._json({"ok": True, "pv": pv, "value": shown})
         except Exception as exc:  # noqa: BLE001
             self._json({"ok": False, "error": repr(exc)}, 500)
 

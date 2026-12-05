@@ -1,28 +1,45 @@
 # Hestia PV dashboard (`pvdash`)
 
-A live, read-only view of every Hestia Channel Access PV, themed to match the Helios homepage.
-Linked from the homepage as a service tile.
+A live view of every Hestia Channel Access PV (pucks, LCDs, printer, switches, TV), with inline
+controls for the everyday actuators, themed to match the Helios homepage. Linked from the homepage
+as a service tile.
 
 - `pv_web.py` — stdlib HTTP server. A background thread keeps CA channels open (caproto threading
-  client) and refreshes a value cache; `GET /api/pvs` returns it (plus a `writable` allowlist) as
-  JSON, `GET /` serves the page. `POST /api/put {pv,value}` writes a setpoint — but **only** PVs on
-  the allowlist (`:SW:…:VAL` switch flippers); anything else is refused 403.
-- `index.html` — polls `/api/pvs` every 1.5 s and renders PVs grouped by device, with per-value
-  freshness/connection dots. Mostly read-only; switch setpoints render as an inline toggle that
-  reflects the paired `:RBV` readback and `POST`s the opposite on click.
+  client) and refreshes a value cache with each PV's value, units and **alarm severity**;
+  `GET /api/pvs` returns it (plus the `writable` allowlist) as JSON, `GET /` serves the page.
+  `POST /api/put {pv,value}` writes a setpoint, but **only** PVs `writable_names()` allows
+  (anything else 403). Values are checked against the PV's native type: STRING PVs take text up to
+  39 bytes, numeric PVs an int, `VOL:STEP` at most ±10, `KEY:VAL` only the generic key names
+  (never raw vendor codes like Samsung's `KEY_FACTORY` service menu); anything else 400.
+  The allowlist matches by kind in any area: `SW:<LOAD>:VAL`, `TV<n>:{PWR,MUTE,APP,SRC,KEY}:VAL`
+  + `VOL:STEP`, `LCD<n>:MSG`. Everything else, including any new device class, is read-only.
+- `index.html` — polls `/api/pvs` every 1.5 s and renders PVs grouped by device. Writable PVs sit at
+  the top of their card as controls, drawn by signal name: a `:VAL`/`:RBV` pair is a toggle
+  (switches, TV power and mute), `VOL:STEP` is − / +, `APP:VAL` / `SRC:VAL` are pickers (apps from
+  `TV1:APPS`), `KEY:VAL` is a remote keypad, `LCD<n>:MSG` is a text box (32 chars, the display's
+  width). **Every control shows the readback, never its own command**, and a readback whose IOC
+  says INVALID shows "—" instead of a stale 0. MINOR (last-known) values are tinted amber.
 - PV list is **imported from `ioc/*.py`** (`pv_table()`) so there's one source of truth.
 
 > **Control has no auth of its own** — real authorization is Channel Access access-security
-> (`deploy/*.acf`). Keep this server on the trusted LAN/tailnet, and the allowlist tight.
+> (`deploy/*.acf`). Keep this server on the trusted LAN/tailnet, and the allowlist tight. The
+> printer is deliberately never writable here (its setpoints heat things and stop jobs).
+> PV text is escaped before rendering: `LCD:MSG` is user-typed and echoes back as `LCD:STAT`.
 
-## Run locally (against a sim IOC)
+## Run locally (against sim IOCs)
+
+Give each sim IOC its deployed CA port so they can share loopback, then list every port:
 
 ```
-python ioc/switch_ioc.py --sim                     # terminal 1 (serves HES:LR:SW:LIGHT + the toggle)
-EPICS_CA_ADDR_LIST=127.0.0.1 HESTIA_WEB_PORT=8097 python web/pvdash/pv_web.py   # terminal 2
-# open http://localhost:8097  — the LR › SW card has a live toggle
+EPICS_CA_SERVER_PORT=5064 python ioc/puck_ioc.py --sim      # pucks + LCDs
+EPICS_CA_SERVER_PORT=5076 python ioc/switch_ioc.py --sim    # switch flippers
+EPICS_CA_SERVER_PORT=5077 python ioc/tv_ioc.py --sim        # TV (sim driver, writes enabled)
+EPICS_CA_ADDR_LIST="127.0.0.1 127.0.0.1:5075 127.0.0.1:5076 127.0.0.1:5077" \
+  EPICS_CA_AUTO_ADDR_LIST=no HESTIA_PRINTER_AREA=LR python web/pvdash/pv_web.py
+# open http://localhost:8097
 ```
-(Run one IOC at a time on loopback — several caproto servers on the same interface collide.)
+(On Windows PowerShell set each variable with `$env:NAME="..."` first.) The sim puck has no MQTT,
+so an LCD message reaches `LCD:MSG` but `LCD:STAT` only echoes on the real puck.
 
 ## Deploy (Obelisk)
 
@@ -37,4 +54,6 @@ Env: `HESTIA_WEB_PORT` (default 8097), `HESTIA_WEB_POLL` (seconds, default 1.5),
 **Self-healing CA client.** If a circuit is slow to open (e.g. the host stalls), caproto's internal
 `search` thread can die on an uncaught `CaprotoTimeoutError`. After that, any PV that disconnects
 stays disconnected. The poller watches for that (and for "nothing read OK in `HESTIA_WEB_REBUILD`
-s") and rebuilds the Context instead of waiting for a container restart.
+s") and rebuilds the Context instead of waiting for a container restart. Reads are sequential, so
+the poller skips channels with no circuit instead of waiting 1 s on each: otherwise one IOC being
+down (the printer's 20 PVs) delays every other readback by ~20 s.

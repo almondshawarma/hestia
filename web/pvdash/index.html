@@ -65,6 +65,27 @@ nav{position:fixed;top:0;left:0;right:0;height:var(--nav-h);z-index:100;border-b
 .val .u{color:var(--white-muted);font-size:10px;margin-left:.35rem}
 .row.stale .val{color:var(--ash)}
 .row.stale .sig{opacity:.5}
+.row .val{max-width:62%;overflow:hidden;text-overflow:ellipsis}
+.row.minor .val{color:#d9b07a}            /* MINOR: last-known readback, not a fresh reading */
+.row.invalid .val{color:var(--ash)}       /* INVALID: the IOC says it doesn't know */
+/* control rows (writable PVs) sit in their own block above the readbacks */
+.ctls{display:flex;flex-direction:column;gap:.1rem;margin-bottom:.5rem;padding-bottom:.5rem;border-bottom:1px solid var(--amber-border)}
+.ctls:empty{display:none}
+.row.ctl{flex-wrap:wrap}
+.row.ctl .val{max-width:none;overflow:visible;display:flex;align-items:center;gap:.35rem;flex-wrap:wrap;justify-content:flex-end}
+.row.ctl.err .sig{color:#a24b57}
+.btn,.pick,.txt{background:var(--near-black);border:1px solid var(--border);color:var(--white-dim);border-radius:var(--radius);
+  font-family:var(--font-mono);font-size:11px;padding:.22rem .5rem;outline:none}
+.btn{cursor:pointer;min-width:28px}
+.btn:hover,.pick:hover{border-color:var(--amber-border);color:var(--amber)}
+.btn:active{background:rgba(232,140,42,0.15)}
+.btn:focus-visible,.pick:focus-visible,.txt:focus{border-color:var(--amber-border)}
+.pick{max-width:150px}
+.txt{width:120px;color:var(--white)}
+.pending{opacity:.55}
+.rd{color:var(--white);min-width:2.2em;text-align:center}
+.keypad{display:grid;grid-template-columns:repeat(3,36px);gap:.25rem}
+.keypad .btn{padding:.3rem 0}
 .toggle{display:inline-flex;align-items:center;gap:.5rem;cursor:pointer;background:none;border:1px solid var(--border);
   border-radius:2px;padding:.2rem .45rem;font-family:var(--font-mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--white-dim)}
 .toggle .knob{width:26px;height:14px;border-radius:8px;background:rgba(242,237,228,0.12);position:relative;transition:background .15s;flex:0 0 auto}
@@ -104,7 +125,7 @@ footer{border-top:1px solid var(--border);margin-top:3rem;padding:2rem}
 <header class="hero container">
   <span class="eyebrow">Control system · EPICS Channel Access</span>
   <h1>Live PVs<span class="dot">.</span></h1>
-  <p>Every sensor and actuator in the apartment, straight off Channel Access. Live values + short-term sparklines here; deep history in Grafana below. Mostly a read-only mirror — switch actuators toggle inline (writes go to the setpoint PV; trust the readback).</p>
+  <p>Every sensor and actuator in the apartment, straight off Channel Access. Live values + short-term sparklines here; deep history in Grafana below. Controls sit at the top of a card: they write the setpoint PV, and what they show is always the device's readback, never the command.</p>
 </header>
 
 <main class="container">
@@ -142,10 +163,13 @@ function drawSpark(svg, arr){
 }
 // HES:LR:LCD1:MSG -> area "LR", dev "HES:LR:LCD1", sig "MSG"
 function split(pv){ const p = pv.split(':'); return {area:p[1]||'?', dev:p.slice(0,3).join(':'), sig:p.slice(3).join(':') || p[p.length-1]}; }
+// PV text is user-supplied once the web can write strings (LCD:MSG echoes back as LCD:STAT), so
+// anything a PV says is escaped before it touches innerHTML.
+const esc = s => String(s).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 function fmt(v){
   if (v === null || v === undefined || v === '') return '—';
   if (typeof v === 'number') return Number.isInteger(v) ? v : v.toFixed(2);
-  return String(v);
+  return esc(v);
 }
 function ensureArea(area){
   if (areas[area]) return areas[area];
@@ -160,45 +184,136 @@ function ensureCard(area, dev){
   const a = ensureArea(area);
   const card = document.createElement('div'); card.className = 'card';
   const short = dev.split(':').slice(2).join(':');   // PRINT1, BME1, ...
-  card.innerHTML = `<div class="card-top"><span class="card-label">${area}</span><span class="card-title">${short}</span></div><div class="rows"></div>`;
+  card.innerHTML = `<div class="card-top"><span class="card-label">${area}</span><span class="card-title">${short}</span></div>`
+    + `<div class="ctls"></div><div class="rows"></div>`;
   a.gridEl.appendChild(card);
-  return (cards[dev] = {card, rowsEl: card.querySelector('.rows'), rows:{}, area});
+  return (cards[dev] = {card, rowsEl: card.querySelector('.rows'), ctlsEl: card.querySelector('.ctls'), rows:{}, area});
 }
-function ensureRow(c, sig){
+function ensureRow(c, sig, isControl){
   if (c.rows[sig]) return c.rows[sig];
-  const r = document.createElement('div'); r.className = 'row';
+  const r = document.createElement('div'); r.className = isControl ? 'row ctl' : 'row';
   r.innerHTML = `<span class="sig">${sig}</span>`
     + `<svg class="spark" width="60" height="16" viewBox="0 0 60 16" preserveAspectRatio="none" hidden>`
     + `<polyline fill="none" stroke="var(--field-blue-bright)" stroke-width="1" vector-effect="non-scaling-stroke"/></svg>`
     + `<span class="val"></span>`;
-  c.rowsEl.appendChild(r);
+  (isControl ? c.ctlsEl : c.rowsEl).appendChild(r);
   return (c.rows[sig] = r);
 }
 
-// --- inline control (switch setpoints only; the server enforces the allowlist) ---
+// --- inline control. The server's allowlist decides what's writable; the page only decides how
+// to draw it, from the signal name. Every control shows the readback, never its own command. ---
 let writable = new Set();
-async function putPV(pv, value){
+async function putPV(pv, value, row){
+  let err = null;
   try{
     const r = await fetch('/api/put', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({pv, value})});
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j.ok) console.warn('put failed', j.error || r.status);
-  }catch(e){ console.warn('put error', e); }
+    if (!r.ok || !j.ok) err = j.error || `HTTP ${r.status}`;
+  }catch(e){ err = String(e); }
+  if (row){
+    row.classList.toggle('err', !!err);
+    row.title = err ? `last write failed: ${err}` : '';
+  }
+  if (err) console.warn('put failed', pv, err);
+  return !err;
+}
+function controlBox(row){   // the row's .val, emptied once, for a control widget
+  const valEl = row.querySelector('.val');
+  if (!row._ctl){ valEl.innerHTML = ''; const sp = row.querySelector('.spark'); if (sp) sp.hidden = true; row._ctl = true; }
+  return valEl;
+}
+const sevOK = info => !!(info && info.connected && (info.severity ?? 0) < 3);   // INVALID = unknown
+function button(label, title, onClick){
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'btn';
+  b.textContent = label; b.title = title; b.addEventListener('click', onClick); return b;
 }
 function ensureToggle(row, valName){
   if (row._toggle) return row._toggle;
-  const valEl = row.querySelector('.val'); valEl.innerHTML = '';
-  const sp = row.querySelector('.spark'); if (sp) sp.hidden = true;   // no sparkline on a control
+  const valEl = controlBox(row);
   const btn = document.createElement('button');
   btn.className = 'toggle'; btn.type = 'button'; btn.title = valName;
   btn.innerHTML = '<span class="knob"></span><span class="tlabel">—</span>';
   btn.addEventListener('click', () => {
     const target = btn.classList.contains('on') ? 0 : 1;
     btn.classList.add('pending');
-    putPV(valName, target);   // optimistic; the next RBV poll reconciles the real state
+    putPV(valName, target, row);   // optimistic; the next RBV poll reconciles the real state
   });
   valEl.appendChild(btn);
   return (row._toggle = btn);
+}
+// VOL:STEP: − / + nudges, with the volume readback between them
+function ensureStepper(row, name){
+  if (row._rd) return row._rd;
+  const box = controlBox(row);
+  const rd = document.createElement('span'); rd.className = 'rd';
+  box.append(button('−', `${name} = -1`, () => putPV(name, -1, row)), rd,
+             button('+', `${name} = +1`, () => putPV(name, +1, row)));
+  return (row._rd = rd);
+}
+// APP:VAL / SRC:VAL: a picker; the shown choice is the readback, a pick writes the setpoint
+function ensurePicker(row, name){
+  if (row._pick) return row._pick;
+  const sel = document.createElement('select'); sel.className = 'pick'; sel.title = name;
+  sel.addEventListener('change', async () => {
+    const v = sel.value; if (!v) return;
+    sel.classList.add('pending'); sel._hold = Date.now() + 8000;   // TV settles in ~4 s
+    await putPV(name, v, row);
+  });
+  controlBox(row).appendChild(sel);
+  return (row._pick = sel);
+}
+function setPicker(sel, options, current, known){
+  const want = ['', ...options];
+  if (sel._opts !== want.join('|')){
+    sel.innerHTML = want.map(o => `<option value="${esc(o)}">${esc(o) || '—'}</option>`).join('');
+    sel._opts = want.join('|');
+  }
+  if (sel._hold && Date.now() < sel._hold && current !== sel.value) return;  // still landing
+  sel._hold = 0; sel.classList.remove('pending');
+  sel.value = known && options.includes(current) ? current : '';
+}
+// KEY:VAL: a remote keypad (generic key names; the driver maps them to its vendor codes)
+const KEYPAD = [['back','↩'],['up','▲'],['home','⌂'],['left','◀'],['enter','OK'],['right','▶'],
+                ['play','▷'],['down','▼'],['pause','❚❚']];
+function ensureKeypad(row, name){
+  if (row._pad) return;
+  const pad = document.createElement('div'); pad.className = 'keypad';
+  for (const [k, label] of KEYPAD) pad.appendChild(button(label, k, () => putPV(name, k, row)));
+  controlBox(row).appendChild(pad); row._pad = true;
+}
+// LCD:MSG (or any other writable string): a text box. Empty send clears the display.
+function ensureText(row, name, maxlen){
+  if (row._txt) return;
+  const inp = document.createElement('input'); inp.className = 'txt'; inp.maxLength = maxlen;
+  inp.placeholder = `message (≤${maxlen} chars)`; inp.title = name;
+  const send = async () => { if (await putPV(name, inp.value, row)) inp.value = ''; };
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+  controlBox(row).append(inp, button('send', `write ${name}`, send), button('clear', 'clear the display', () => putPV(name, '', row)));
+  row._txt = true;
+}
+const TV_INPUTS = ['HDMI1','HDMI2','HDMI3','HDMI4','TV'];
+function renderControl(row, name, sig, pvs){
+  const dev = name.slice(0, name.length - sig.length);   // "HES:LR:TV1:"
+  const rbvName = name.replace(/:VAL$/, ':RBV');
+  if (/(^|:)STEP$/.test(sig)){
+    const rbv = pvs[dev + 'VOL:RBV'];
+    ensureStepper(row, name).textContent = sevOK(rbv) ? fmt(rbv.value) : '—';
+  } else if (sig === 'APP:VAL'){
+    const apps = String((pvs[dev + 'APPS'] || {}).value || '').split(',').map(s => s.trim()).filter(Boolean);
+    const rbv = pvs[rbvName];
+    setPicker(ensurePicker(row, name), apps, rbv && rbv.value, sevOK(rbv));
+  } else if (sig === 'SRC:VAL'){
+    const rbv = pvs[rbvName];
+    setPicker(ensurePicker(row, name), TV_INPUTS, rbv && rbv.value, sevOK(rbv));
+  } else if (sig === 'KEY:VAL'){
+    ensureKeypad(row, name);
+  } else if (pvs[rbvName] && rbvName !== name){
+    const rbv = pvs[rbvName];   // a :VAL/:RBV pair (switch, TV power, mute): toggle on the readback
+    setToggle(ensureToggle(row, name), rbv && !!rbv.value, sevOK(rbv));
+  } else {
+    ensureText(row, name, /:LCD\d*:MSG$/.test(name) ? 32 : 39);   // the puck LCD shows 32 chars
+  }
 }
 function setToggle(btn, on, known){
   btn.classList.toggle('on', !!on);
@@ -235,18 +350,17 @@ async function tick(){
   let liveCount = 0;
   for (const name of names){
     const {area, dev, sig} = split(name), info = pvs[name];
-    const c = ensureCard(area, dev), row = ensureRow(c, sig);
+    const isCtl = writable.has(name);
+    const c = ensureCard(area, dev), row = ensureRow(c, sig, isCtl);
     const stale = !info.connected || (Date.now()/1000 - info.ts) > STALE_MS/1000;
     if (!stale) liveCount++;
     row.classList.toggle('stale', stale);
-    if (writable.has(name)){
-      // control row: render a toggle that reflects the paired :RBV readback, not :VAL
-      const btn = ensureToggle(row, name);
-      const rbv = pvs[name.replace(/:VAL$/, ':RBV')];
-      setToggle(btn, rbv && !!rbv.value, !!(rbv && rbv.connected));
-      continue;
-    }
-    row.querySelector('.val').innerHTML = fmt(info.value) + (info.units ? ` <span class="u">${info.units}</span>` : '');
+    if (isCtl){ renderControl(row, name, sig, pvs); continue; }
+    row.classList.toggle('minor', info.severity === 1);
+    row.classList.toggle('invalid', info.severity === 3);
+    const valEl = row.querySelector('.val');
+    valEl.innerHTML = fmt(info.value) + (info.units ? ` <span class="u">${esc(info.units)}</span>` : '');
+    valEl.title = typeof info.value === 'string' && info.value.length > 24 ? info.value : '';
     if (typeof info.value === 'number' && !stale){
       const arr = (hist[name] = hist[name] || []); arr.push(info.value);
       if (arr.length > HMAX) arr.shift();
