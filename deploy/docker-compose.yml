@@ -105,10 +105,16 @@ services:
     image: hestia/pvdash:latest
     restart: unless-stopped
     ports:
-      - "8097:8097"
+      # LOOPBACK ONLY. People reach the page through `tailscale serve --https=9097` (which proves who
+      # they are); a 0.0.0.0 publish would let anyone on the LAN skip that and forge the identity
+      # header. NB a ports entry in the override is APPENDED, not replaced, so don't add one there.
+      - "127.0.0.1:8097:8097"
     environment:
       EPICS_CA_ADDR_LIST: "192.168.8.10"
       EPICS_CA_AUTO_ADDR_LIST: "no"
+      # Tailscale logins that see + control every area (rooms included). Set in the gitignored
+      # deploy/.env; unset = nobody is an owner and everyone gets the shared-area view (fail closed).
+      HESTIA_WEB_OWNERS: "${HESTIA_WEB_OWNERS:-}"
       # The web imports the IOC modules for their PV lists, so it must agree on the printer's area
       # (printer_ioc.py defaults to RMA); keep this in sync with hestia-ioc-printer's HESTIA_PRINTER_AREA.
       HESTIA_PRINTER_AREA: "LR"

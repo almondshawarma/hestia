@@ -21,10 +21,26 @@ as a service tile.
   says INVALID shows "—" instead of a stale 0. MINOR (last-known) values are tinted amber.
 - PV list is **imported from `ioc/*.py`** (`pv_table()`) so there's one source of truth.
 
-> **Control has no auth of its own** — real authorization is Channel Access access-security
-> (`deploy/*.acf`). Keep this server on the trusted LAN/tailnet, and the allowlist tight. The
-> printer is deliberately never writable here (its setpoints heat things and stop jobs).
-> PV text is escaped before rendering: `LCD:MSG` is user-typed and echoes back as `LCD:STAT`.
+## Who sees what (stopgap until the write gateway)
+
+People reach the page through **`tailscale serve`** (HTTPS), never directly. Serve strips any
+`Tailscale-User-Login` header the client sends and sets the real one, so the server knows who's
+asking. That only holds while serve is the *only* way in, which is why the container publishes
+`127.0.0.1:8097` and nothing else.
+
+| Viewer | Sees | Controls |
+|---|---|---|
+| A login in `HESTIA_WEB_OWNERS` | every area, rooms included, + Grafana link | every writable PV |
+| Anyone else (another login, a tagged device, no identity) | shared areas only (no `RM*`) | writable PVs in shared areas |
+
+- Rooms (`HES:RM<x>:*`) are private: a bedroom's `MIC`/`LUX` say whether someone's home.
+- **Fail closed:** with `HESTIA_WEB_OWNERS` unset, nobody is an owner.
+- `GET /api/whoami` reports what the server decided. `PUT`s are logged with the login.
+- Next step (the write gateway): map each login to its room so roommates see and control their own,
+  with the same policy the Discord bot uses (`bots/policy.yaml`).
+
+The printer is never writable here (its setpoints heat things and stop jobs). PV text is escaped
+before rendering: `LCD:MSG` is user-typed and echoes back as `LCD:STAT`.
 
 ## Run locally (against sim IOCs)
 
@@ -45,7 +61,14 @@ so an LCD message reaches `LCD:MSG` but `LCD:STAT` only echoes on the real puck.
 
 Built from the repo root (see `Dockerfile`) so `ioc/` is available for the PV list. The compose
 service `hestia-web` sets `EPICS_CA_ADDR_LIST=192.168.8.10` to reach the IOC on the Mango LAN and
-publishes `:8097`. Add a tile to `helios/stack/homepage` pointing at it.
+publishes `127.0.0.1:8097` (loopback only). On the host, once:
+
+```
+sudo tailscale serve --bg --https=9097 http://127.0.0.1:8097
+```
+
+and set `HESTIA_WEB_OWNERS=<your tailscale login>` in the gitignored `deploy/.env`. Roommates get a
+*machine share* of the host, and the tailnet policy lets shared users reach only `tcp:9097`.
 
 Env: `HESTIA_WEB_PORT` (default 8097), `HESTIA_WEB_POLL` (seconds, default 1.5),
 `HESTIA_WEB_REBUILD` (seconds with no good read before the CA client is rebuilt, default 60),

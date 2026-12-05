@@ -31,6 +31,31 @@ PORT = int(os.environ.get("HESTIA_WEB_PORT", "8097"))
 POLL_S = float(os.environ.get("HESTIA_WEB_POLL", "1.5"))
 REBUILD_S = float(os.environ.get("HESTIA_WEB_REBUILD", "60"))  # no good read this long -> new Context
 
+# --- who's asking (stopgap until the write gateway) ---------------------------------------------
+# `tailscale serve` (HTTPS :9097 -> 127.0.0.1:8097) strips any client-sent Tailscale-User-* header and
+# sets its own, so the header is trustworthy ONLY while this port is reachable through serve alone:
+# publish it on 127.0.0.1, never 0.0.0.0 (deploy/docker-compose.yml). Owners see and control every
+# area; anyone else (another login, a tagged device, a request with no identity) sees and controls
+# only the shared areas. Rooms (RM*) are private. Fail closed: no owners configured -> nobody is one.
+OWNERS = {s for s in re.split(r"[,\s]+", os.environ.get("HESTIA_WEB_OWNERS", "")) if s}
+PRIVATE_AREA = re.compile(r"RM[0-9A-Z]+")           # HES:RMB:... = someone's bedroom
+
+
+def viewer(headers) -> dict:
+    """Who this request is from, as `tailscale serve` reports it, and what they may see."""
+    login = (headers.get("Tailscale-User-Login") or "").strip()
+    return {"login": login or None, "name": (headers.get("Tailscale-User-Name") or "").strip() or None,
+            "owner": bool(login) and login in OWNERS}
+
+
+def visible_to(who: dict, pv: str) -> bool:
+    """Owners see everything; everyone else sees only the shared (non-room) areas."""
+    if who["owner"]:
+        return True
+    parts = pv.split(":")
+    return len(parts) > 1 and not PRIVATE_AREA.fullmatch(parts[1])
+
+
 _cache: dict = {}
 _pvs: dict = {}          # name -> caproto PV, shared from the poller so /api/put can write
 _writable: set[str] = set()  # the ONLY PVs /api/put will touch (see writable_names)
@@ -220,10 +245,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             if self.path.startswith("/api/pvs"):
-                body = json.dumps({"server_time": time.time(), "pvs": _cache,
-                                   "writable": sorted(_writable)},
+                who = viewer(self.headers)
+                pvs = {n: v for n, v in list(_cache.items()) if visible_to(who, n)}
+                body = json.dumps({"server_time": time.time(), "pvs": pvs,
+                                   "writable": sorted(n for n in _writable if visible_to(who, n))},
                                   default=_jsonable).encode()
                 self._send(body, "application/json")
+            elif self.path.startswith("/api/whoami"):
+                self._json(viewer(self.headers))
             elif self.path in ("/", "/index.html"):
                 self._send((HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
             else:
@@ -248,7 +277,8 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
             req = json.loads(self.rfile.read(length) or b"{}")
             pv, value = req.get("pv"), req.get("value")
-            if pv not in _writable:
+            who = viewer(self.headers)
+            if pv not in _writable or not visible_to(who, pv):   # same answer either way: no leak
                 self._json({"ok": False, "error": "PV not writable from web"}, 403)
                 return
             chan = _pvs.get(pv)
@@ -263,7 +293,7 @@ class Handler(BaseHTTPRequestHandler):
             # A TV putter waits on the TV (~1-2 s) before it answers, so allow longer than a servo.
             chan.write(data, wait=True, timeout=5.0)
             shown = data[0] if isinstance(data, list) else data
-            print(f"[web] PUT {pv} <- {shown!r}", flush=True)
+            print(f"[web] PUT {pv} <- {shown!r} by {who['login'] or '(no identity)'}", flush=True)
             self._json({"ok": True, "pv": pv, "value": shown})
         except Exception as exc:  # noqa: BLE001
             self._json({"ok": False, "error": repr(exc)}, 500)
@@ -290,7 +320,9 @@ def main() -> None:
     global _writable
     names = pv_names()
     _writable = writable_names(names)
-    print(f"[web] {len(names)} PVs ({len(_writable)} web-writable); serving :{PORT}; "
+    print(f"[web] {len(names)} PVs ({len(_writable)} web-writable); {len(OWNERS)} owner login(s)"
+          f"{'' if OWNERS else ' (HESTIA_WEB_OWNERS unset: everyone gets the shared-area view)'}; "
+          f"serving :{PORT}; "
           f"EPICS_CA_ADDR_LIST={os.environ.get('EPICS_CA_ADDR_LIST', '(default)')}", flush=True)
     threading.Thread(target=poller, args=(names,), daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

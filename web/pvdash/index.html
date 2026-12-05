@@ -119,7 +119,7 @@ footer{border-top:1px solid var(--border);margin-top:3rem;padding:2rem}
 <div class="solar-glow"></div>
 <nav><div class="nav-inner">
   <div class="nav-logo">Hestia<span>.</span></div>
-  <div class="nav-meta"><span id="pvcount">—</span><span class="status checking" id="conn"><span class="dot"></span>connecting</span></div>
+  <div class="nav-meta"><span id="who" title="who tailscale serve says you are"></span><span id="pvcount">—</span><span class="status checking" id="conn"><span class="dot"></span>connecting</span></div>
 </div></nav>
 
 <header class="hero container">
@@ -136,9 +136,11 @@ footer{border-top:1px solid var(--border);margin-top:3rem;padding:2rem}
   <div id="areas"></div>
   <div class="empty" id="empty" hidden>No PVs reachable. Is an IOC running, and is EPICS_CA_ADDR_LIST pointed at it?</div>
 
-  <div class="section-label">History · Grafana</div>
-  <section class="ghistory" id="ghistory"></section>
-  <a class="gopen" id="gopen" target="_blank" rel="noopener">Open full Grafana dashboard →</a>
+  <div id="gsection" hidden>
+    <div class="section-label">History · Grafana</div>
+    <section class="ghistory" id="ghistory"></section>
+    <a class="gopen" id="gopen" target="_blank" rel="noopener">Open full Grafana dashboard →</a>
+  </div>
 </main>
 
 <footer><div class="footer-inner">
@@ -375,17 +377,31 @@ async function tick(){
 }
 tick(); setInterval(tick, 1500);
 
-// Embedded Grafana history (printer panels from the Helios "Hestia" dashboard).
-const G = `${location.protocol}//${location.hostname}:3000`;
-const gpanels = [{id:20,t:'Printer temperatures'},{id:21,t:'Print progress'},{id:22,t:'Fan duty'}];
-const gh = document.getElementById('ghistory');
-for (const p of gpanels){
-  const d = document.createElement('div'); d.className = 'gpanel';
-  const src = `${G}/d-solo/helios-hestia/helios-hestia?orgId=1&panelId=${p.id}&theme=dark&from=now-6h&to=now&refresh=30s`;
-  d.innerHTML = `<iframe loading="lazy" src="${src}" title="${p.t}"></iframe>`;
-  gh.appendChild(d);
+// Who am I? The server filters PVs itself (rooms are private to owners); this only labels the
+// view and decides whether to embed Grafana, which only owners can reach on the tailnet.
+fetch('/api/whoami', {cache:'no-store'}).then(r => r.json()).then(who => {
+  document.getElementById('who').textContent = who.owner ? `${who.name || who.login} · owner`
+    : `${who.name || who.login || 'no identity'} · shared areas`;
+  if (who.owner) showGrafana();
+}).catch(() => {});
+
+// Embedded Grafana history (printer panels from the Helios "Hestia" dashboard). Grafana is plain http
+// on :3000, and a browser blocks http iframes inside an https page (mixed content), so from the
+// `tailscale serve` URL only the link is shown; the embeds appear when the page itself is http.
+function showGrafana(){
+  const G = `http://${location.hostname}:3000`;
+  const gpanels = location.protocol === 'https:' ? [] :
+    [{id:20,t:'Printer temperatures'},{id:21,t:'Print progress'},{id:22,t:'Fan duty'}];
+  const gh = document.getElementById('ghistory');
+  for (const p of gpanels){
+    const d = document.createElement('div'); d.className = 'gpanel';
+    const src = `${G}/d-solo/helios-hestia/helios-hestia?orgId=1&panelId=${p.id}&theme=dark&from=now-6h&to=now&refresh=30s`;
+    d.innerHTML = `<iframe loading="lazy" src="${src}" title="${p.t}"></iframe>`;
+    gh.appendChild(d);
+  }
+  document.getElementById('gopen').href = `${G}/d/helios-hestia/helios-hestia?orgId=1`;
+  document.getElementById('gsection').hidden = false;
 }
-document.getElementById('gopen').href = `${G}/d/helios-hestia/helios-hestia?orgId=1`;
 </script>
 </body>
 </html>
