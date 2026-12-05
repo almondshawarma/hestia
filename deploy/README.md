@@ -22,4 +22,8 @@ caproto-monitor HES:LR:BME1:TEMP
 - The **IOC uses `network_mode: host`** so Channel Access UDP broadcasts (5064/5065) reach
   clients on the LAN/Tailscale.
 - **Access-security** (`access_security.acf`, TODO): per-room read/write rules keyed on the
-  `HES:RM<x>:` prefixes. This is where others get scoped control.
+  `HES:RM<x>:` prefixes. This is where others get scoped control. Not enforced yet: no IOC
+  checks an `.acf`, so for now Channel Access is protected only by who can reach the ports.
+- **Web dashboard** publishes `127.0.0.1:8097` only and is reached through `tailscale serve`
+  (HTTPS `:9097`), which tells it who's asking. Rooms are visible to owners only. See
+  `../docs/DEPLOYMENT.md` "Web dashboard access" before touching its ports.
