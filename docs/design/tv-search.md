@@ -1,298 +1,319 @@
-# TV search: type a YouTube search from any front-end
+# TV search: the TV IOC controls it, the gateway does the walking
 
-**Tier 2:** it writes to a device in a shared room, adds to the PV namespace, and changes
-`gateway/access.py` and the gateway's write path, interfaces every front-end builds against.
+**Tier 2:** it presses keys on a device in a shared room, adds signals to the PV namespace, and
+changes `gateway/access.py` and the gateway's write path, interfaces every front-end builds against.
 **Addendum to** [`write-gateway.md`](write-gateway.md) and [`tv-screenshot.md`](tv-screenshot.md).
-It answers the question the gateway's key-gap experiment raised: can the TV take text directly? On
-YouTube it can't (§9), so this is the keyboard walk that experiment anticipated, checked by
-screenshots. **Reviewer (gate before hardware and the Obelisk):** Aman.
-**Status:** drafted by Claude 2026-12-05; revised after session 1 (§9) from typing text to walking
-YouTube's keyboard; revised 2026-12-06 with the decisions below. Need, acceptance check and §3–§8
-**not yet reviewed** (by the contributor, then Aman). Values marked **TBD (Mn)** come from session 2
-(§9). Not yet checked against the NASA SE Handbook or the ITER PCDH (do that before review, as
-`write-gateway.md` §9 did).
+**Reviewer (gate before hardware and the Obelisk):** Aman.
+**Status:** **new plan, 2026-12-06**, replacing the earlier drafts (they are in this file's git
+history). Drafted by Claude from the contributor's direction. The need and the acceptance check are
+**drafted by Claude, not yet reviewed**. Values marked **TBD (Ln)** come from the layout survey (§8,
+phase 1). Not yet checked against the NASA SE Handbook or the ITER PCDH as a whole; the ITER rules
+used are cited where they're used.
 
-**Decisions (2026-12-06, the contributor, to be confirmed at Aman's review):**
-- **Digits are out of v1.** Only the keyboard's first page.
-- **The checking loop lives in the gateway** (§4 says what follows from that: the gateway runs the
-  whole search).
-- **Check by screenshot after each word or every 5 characters, whichever comes first.**
-- **Searches may be visible in the changelog**, under the usual shared-area rule (gateway R9).
+**The contributor's direction (2026-12-06):**
+1. Build the plan on the principles in `docs/`.
+2. **Identify the keyboard's letters and numbers with screenshots before deciding how the keyboard
+   is implemented.** That is phase 1 in §8; nothing about the keyboard model is decided before it.
+3. **The keyboard walk and the screenshot check live in the gateway; the TV IOC is the controller**
+   of that work.
+
+**Carried forward:**
+- **Team decisions (2026-12-06):** check by screenshot after each word or every 5 characters,
+  whichever comes first; searches may be visible in the changelog under the shared-area rule
+  (gateway R9).
+- **Session 1 facts (2026-12-05, Aman's OK, a roommate at the TV):**
+  - YouTube's search keyboard ignores WebSocket text (`send_text`);
+  - the TV raises no keyboard event (`ms.remote.imeStart`);
+  - text sent with no keyboard open is silently dropped;
+  - `up`, `enter` and `home` work inside YouTube;
+  - the TV drops the first (pairing) WebSocket connection;
+  - Search is the top item of YouTube's left sidebar.
+
+  So typing has to be a **walk across YouTube's own keyboard**. A deep link with the search stays
+  the better option the day one is documented (§4).
+
+## 0. The principles this plan applies (from `docs/`)
+
+| Principle | Source | Where it lands |
+|---|---|---|
+| The PV name is the API; decide names first | `NAMING.md` | §7: `SEARCH:*` signals added to `NAMING.md` before any IOC code |
+| Setpoint/readback: never trust a command without the readback | `NAMING.md`, `CLAUDE.md` | `SEARCH:VAL` gets a real `SEARCH:RBV`: the text a screenshot read from the box |
+| Every value carries a quality flag | ITER [R71] (`ITER-PCDH.md` §06) | `SEARCH:RBV`'s alarm severity: certain read, or not |
+| IOCs are about devices; authorization is the gateway's | `ARCHITECTURE.md` | the IOC holds the device's command state and gates every key; the gateway decides who may search and logs it |
+| One IOC per device class | `CLAUDE.md` | the search PVs live in the existing TV IOC; no new IOC |
+| Safe without the central system; absolute limits and time-outs at the lowest layer still running | ITER [R15] [R77] (`ITER-PCDH.md` §03) | the IOC's key gate and watchdog stop the walk if the gateway dies or misbehaves |
+| Common operating states | ITER [R83] (`ITER-PCDH.md` §02) | `SEARCH:STATE` is an enum whose values map onto the proposed `:COS` |
+| No hidden knowledge | ITER [R121] (`SDD.md`) | the keyboard layout is data measured from captures, with the captures as evidence |
+| `--sim` is the Mini-CODAC: pass a factory acceptance test before deploy | `SDD.md` | the whole chain runs against the sim TV and a fake capture service; SDD's candidate checks apply |
+| Conventional control only, never the safety tier | ITER §2.2 (`ITER-PCDH.md` §04) | nothing here protects people; the safe state is "stop pressing keys" |
+| Everything goes through the gateway; front-ends hold no CA client | `CLAUDE.md`, `ARCHITECTURE.md` | the survey and the search both use the gateway's `KEY:VAL` and `POST /screenshot`, never the TV or the capture service directly |
+| Closed loops: sense → decide → actuate → readback | `ARCHITECTURE.md` | type a chunk → capture → compare → correct |
 
 ## 1. Need and ConOps
 
-**Need (draft).** Anyone who may use the living-room TV can start a YouTube search by typing the
-query into a front-end (web, MCP; Discord later), without steering the TV's on-screen keyboard
-themselves. The query that runs is the one they typed, checked on screen, and the keys pressed for
-them never leave YouTube's search screen.
+**Need (drafted by Claude, not yet reviewed).** Anyone who may use the living-room TV can start a
+YouTube search by typing the query into a front-end (web, MCP; Discord later), without steering the
+TV's on-screen keyboard themselves. The query that runs is the one they typed, as read back from the
+screen, and no key is pressed for them unless the TV's own controller allows it.
 
 **Today.** The web remote has a keypad (`KEY:VAL`). Searching means opening YouTube, walking to
-Search, then one press per keyboard step and one per letter, by hand. Two people on the remote at
-once garble it.
+Search, then one press per keyboard step and one per letter, by hand.
 
-**Normal.** A roommate types "lofi hip hop" in the web's search box. The front-end writes
-`HES:LR:TV1:SEARCH:VAL` through the gateway as usual (one write, one log row). The gateway runs a
-**search job**:
-1. brings YouTube to the front if it isn't (as `APP:VAL` does) and checks `APP:RBV`;
-2. opens Search (**TBD, M1**), waits **T_OPEN (TBD, M2)**, homes the highlight and presses CLEAR;
-3. takes a screenshot: the keyboard is showing, the box is empty, and the highlight is where it
-   should be;
-4. types in **chunks**: a word or 5 characters, whichever ends first. Keys go one by one through
-   the gateway's paced TV key queue (`KEY:VAL`).
-5. after each chunk, takes a screenshot and reads the search box and the highlight. On a match it
-   goes on; on a mismatch it corrects from where the highlight really is (backspace, retype);
-6. at the end, checks that the whole query is in the box, presses SEARCH, then takes one more
-   screenshot to see that results came up.
+**Who does what.**
+```
+front-end ──POST /write SEARCH:VAL──▶ gateway ──CA put──▶ TV IOC (controller)
+                                         ▲                 │ SEARCH:STATE = REQUESTED, JOB = n
+                                         │ polls STATE/JOB │
+                              search worker (in gateway)◀──┘
+                                         │ ACK n ──▶ IOC: RUNNING
+                                         │ SEARCH:KEY ──▶ IOC gate ──▶ driver.send_key ──▶ TV
+                                         │ POST /screenshot (own path, logged under the requester)
+                                         │ PROG, HBT, RBV, RES ──▶ IOC: DONE / FAULT
+```
 
-The gateway writes progress to `SEARCH:STAT` (`opening`, `typing 5/12`, `checking`, `fixing`,
-`submitted`) and answers `confirmed` only if the final checks pass.
+**Normal.**
+1. A roommate types "lofi hip hop" in the web. The gateway checks it (who, what, value) and writes
+   `SEARCH:VAL`.
+2. The **IOC** accepts the command: `JOB = n`, `STATE = REQUESTED`.
+3. The gateway's **search worker** sees job n and claims it (`ACK = n`): `STATE = RUNNING`.
+4. The worker opens YouTube's search and takes a screenshot. It types in chunks (a word or 5
+   characters, whichever ends first), sending each key as a write to `SEARCH:KEY`. The **IOC
+   forwards a key to the TV only while job n is `RUNNING`**.
+5. After each chunk, the worker takes a screenshot, reads the box and the highlight, writes the text
+   to `SEARCH:RBV`, and corrects any mismatch.
+6. At the end, it presses SEARCH, checks that results came up, and writes `RES = confirmed`. The
+   IOC goes `DONE`.
+7. The gateway completes the person's log row with the final verdict.
 
 **Off-normal.**
-| Situation | What should happen |
-|---|---|
-| YouTube doesn't come to the front, or leaves it mid-search | Stop; nothing more is pressed; `STAT = error` with the reason |
-| Someone else writes to the TV mid-search (key, app, input, power), from any front-end | The person at the remote wins: the gateway stops the job before its next key, `STAT = cancelled` |
-| A second search arrives mid-search | The running one stops (`cancelled`); the new one starts again from CLEAR |
-| A check finds a wrong or missing character | Correct from the observed position; after **N_FIX (TBD)** failed corrections in one chunk, stop with `error` |
-| A check finds the highlight off the keyboard, or the search screen gone | Stop at once (no `enter`); `STAT = error` |
-| No usable screenshot (capture service down, protected content) | **Proposed:** refuse or stop (fail closed, as the gateway does elsewhere); an unchecked mode would be a separate, explicit decision |
-| A character not on the first keyboard page (digits, symbols, accents) | Refused by the gateway with the allowed set, from every front-end |
-| Empty or > 39 bytes | Refused by the gateway with a reason |
-| TV off or unreachable; writes disabled (`HESTIA_TV_CONTROL`) | `STAT = error` / `refused` with the reason; nothing pressed |
+| Situation | Who acts | What should happen |
+|---|---|---|
+| Any other TV command (key, app, input, power, a new search), from any path, **direct CA included** | IOC | Abort at once: `STATE = CANCELLED`; every later `SEARCH:KEY` for job n is refused |
+| The worker stops reporting (gateway crash, hang) | IOC | After **T_HBT** without a heartbeat: `FAULT`, "worker silent"; the key gate closes |
+| No worker claims the job (gateway down, screenshots off) | IOC | After **T_ACK**: `FAULT`, "no worker" |
+| A report arrives for an old job | IOC | Ignored; the job id doesn't match |
+| A check finds a wrong character | Worker | Correct from the observed highlight; after **N_FIX** failures in one chunk, `RES = error` |
+| A check finds the highlight off the keyboard, or the search screen gone | Worker | Stop without `enter`; `RES = error` |
+| A screenshot can't be taken or read with certainty | Worker | Stop; `RES = unconfirmed` or `error` (fail closed) |
+| Characters outside the measured keyboard, empty, > 39 bytes | Gateway | Refused with the allowed set, from every front-end |
+| TV off; writes disabled (`HESTIA_TV_CONTROL`) | IOC | Command refused; `STATE` stays `IDLE`, `STAT` says why |
 
-## 2. Acceptance check (draft)
+## 2. Acceptance check (drafted by Claude, not yet reviewed)
 
-1. **It works.** From the web, against the real TV starting on its home screen, a query from the
-   allowed set (1–39 bytes) ends `confirmed`, with YouTube showing results for exactly that query
-   (checked by the person at the TV), within **T_TOTAL (TBD, M7)**, in 10 of 10 runs.
-2. **Paths stay on the keyboard.** For every ordered pair of allowed characters, the planned path
-   uses only measured moves and passes through no exit cell (unit test over the layout table).
-3. **Dropped keys get caught.** In the sim, with one dropped key injected at every position of a
-   test query, the job finishes with the exact query and `confirmed`, and the highlight never
-   reaches the sidebar (sim test).
-4. **No false confirmation.** The screen reader, run on the recorded real captures from session 2
-   (**M8**), reads the box text and the highlighted key correctly in ≥ 49 of 50 and **never** reports
-   a match that isn't there. A misread may cost an `unconfirmed`, never a wrong `confirmed`.
-5. **The person at the remote wins.** Any other TV write during a search stops the job before its
-   next key; no further key is pressed (gateway test).
-6. **One write for the person.** A search is one write by the person: one log row with the final
-   verdict, one count against R14. Its internal keys don't count against R14. Its screenshots are
-   logged and limited as captures (gateway test).
-7. **Values.** Digits, `?`, accents, control characters, empty and 40-byte queries are refused with
-   a reason naming the allowed set; upper case is accepted and lower-cased. Checked through the web,
-   the bot and the MCP (gateway test table).
-8. **Honest status.** `SEARCH:STAT` and the verdict follow §3 S7 for every off-normal row
-   (gateway and sim tests).
-9. **Sim parity.** The sim TV models the keyboard (highlight, walls, exits, a configurable drop
-   rate) and gives the gateway's tests a screen reading, so the whole job runs without hardware.
+1. **Layout measured first.** Before any keyboard code: every cell of the letters page **and** the
+   numbers page, and the result of every direction from every cell, recorded as data. Each entry
+   cites the capture that shows it (§8 phase 1).
+2. **It works.** From the web, against the real TV starting on its home screen, a query from the
+   allowed set ends `confirmed`, with YouTube showing results for exactly that query (checked by a
+   person), within **T_TOTAL (TBD, L7)**, in 10 of 10 runs.
+3. **The IOC is in control.** With the worker killed mid-search, the IOC goes `FAULT` within T_HBT,
+   and no key reaches the TV after that. A `SEARCH:KEY` write while not `RUNNING`, or for another
+   job, never reaches the driver (sim tests).
+4. **The person at the remote wins.** A `KEY:VAL`, `APP:VAL`, `SRC:VAL` or `PWR:VAL` write during a
+   search, whether through the gateway or by direct CA, cancels it before the next key (sim test).
+5. **Dropped keys get caught.** In the sim, with one dropped key injected at every position of a
+   test query, the job ends with the exact query, `confirmed`, and the highlight never reaches the
+   sidebar.
+6. **No false confirmation.** On the survey's labelled captures, the screen reader reads the box
+   text and the highlighted cell correctly in ≥ 49 of 50, and **never** reports a match that isn't
+   there.
+7. **One write for the person.** A search is one log row with the final verdict and one count
+   against R14. Its internal keys don't count against R14. Its screenshots are logged under the
+   requester and limited as captures.
+8. **Values.** Out-of-set characters, control characters, empty and 40-byte queries are refused with
+   a reason naming the allowed set, through the web, the bot and the MCP.
+9. **Factory acceptance in `--sim`.** The whole chain (gateway worker, IOC controller, sim TV with a
+   keyboard model, fake capture service) runs in the gateway's device tests. SDD's candidate checks
+   pass for the new PVs: upper-case names, `:VAL` with `:RBV`, a unique `alarm_group` per readback,
+   a `STAT`.
 
 ## 3. Requirements
 
 | ID | The TV search shall… | Rationale | Ver. | Source |
 |---|---|---|---|---|
-| S1 | press keys only while YouTube is in front (`APP:RBV`, exact readback) and a check has shown the search screen, re-confirmed at every check | keys must never land in another app or the TV's menus | T | A1 |
-| S2 | accept only characters on the keyboard's first page: `a–z`, space, `-`, `'`; upper case lower-cased; anything else refused in the gateway by kind | page switches add state and failure modes; digits are later | T | A7 |
-| S3 | run at most one search per TV; a newer one stops the running one and starts again from CLEAR | the latest request is what the person wants | T | §1 |
-| S4 | stop a running search before its next key when any other TV write arrives, from any front-end | interleaved keys mis-navigate; the person at the remote wins | T | A5 |
-| S5 | accept 1–39 bytes, checked in the gateway by kind, the same for every front-end | a CA string holds 39 bytes; one check for all (gateway R3) | T | A7 |
-| S6 | count a search as one write by the person (one log row, one R14 count); send its keys through the paced TV key queue, ≥ `TV_KEY_GAP_S` apart; count its screenshots under the capture limit | R14 counts what people asked for; the TV must not drop keys; captures keep their own limit (tv-screenshot) | T, I | A6 |
-| S7 | report progress on `SEARCH:STAT` (`idle`, `opening`, `typing k/n`, `checking`, `fixing`, `submitted`, `cancelled`, `refused`, `error`, with the reason); answer `confirmed` only when the final check shows the exact query and results came up, `unconfirmed` when a check couldn't be read | gateway R7: never success from the command alone | T | A8 |
-| S8 | obey the IOC's existing write gate, and run end to end against the sim | no new way to grab the TV; development without hardware | T | A9 |
-| S9 | keep the keyboard out of the vendor driver: the layout, path planning and screen reading are YouTube data and logic in the gateway's search job, needing only the TV's generic remote keys | YouTube's keyboard isn't Samsung's; any TV with keys gets search | I | §7 |
-| S10 | plan paths through measured moves only, never through an exit cell (suggestions, search bar, sidebar) | an `enter` off the keyboard runs a wrong search or opens a menu | T | A2 |
-| S11 | home toward measured walls at the start, and whenever a check can't locate the highlight; homing never presses `enter` | a known starting point; recovery when the screen reading fails | T | A3 |
-| S12 | clear the box with CLEAR before typing and submit with SEARCH | no leftover text from a previous search | T | A1 |
-| S13 | check the screen after each word or every 5 characters, whichever comes first, and before and after submitting; correct mismatches from the observed highlight position, at most N_FIX times per chunk | a dropped key costs at most one chunk; the verdict rests on what the screen shows | T | A3, A4 |
-| S14 | stop at once, without pressing `enter`, when a check shows the highlight off the keyboard or the search screen gone | the only state from which a key could open a menu | T | A3 |
-| S15 | treat a screen reading as a match only when it is certain; an uncertain reading counts as a mismatch or `unconfirmed`, never a match | a false match is a wrong `confirmed`; a false mismatch only costs time | T | A4 |
+| S1 | not fix the keyboard model (cells, moves, character set) until the layout survey has measured both the letters and numbers pages from captures | no hidden knowledge; design from evidence | I | A1, [R121] |
+| S2 | let the IOC own the search's command state (`IDLE`, `REQUESTED`, `RUNNING`, `DONE`, `CANCELLED`, `FAULT`) and its transitions | the controller of a device is its IOC | T, I | A3 |
+| S3 | forward a worker's key to the TV only while the named job is `RUNNING`, and only generic navigation keys | the IOC's absolute limit, independent of the gateway | T | A3, [R15] |
+| S4 | cancel a running search on any other TV command reaching the IOC, from any path | the person at the remote wins; direct CA included | T | A4 |
+| S5 | go `FAULT` and close the key gate when the worker misses its heartbeat for T_HBT, or doesn't claim a job within T_ACK | safe without the central system | T | A3, [R77] |
+| S6 | tag every worker report with its job id; the IOC drops reports for any other job | a late report must not move a new search | T | A3 |
+| S7 | run the keyboard walk and the screenshot check in the gateway's search worker, through the gateway's own key pacing and capture path | the contributor's direction; captures stay logged and limited | I | §0 |
+| S8 | check the screen after each word or every 5 characters, whichever comes first, and before and after submitting; correct mismatches from the observed highlight, at most N_FIX times per chunk | a dropped key costs at most one chunk | T | A5 |
+| S9 | stop without pressing `enter` when a check shows the highlight off the keyboard or the search screen gone | the only state from which a key could open a menu | T | A5 |
+| S10 | count a screen reading as a match only when certain; publish what it read on `SEARCH:RBV`, with NO_ALARM when certain and INVALID when not | readback and quality flag; a misread may never confirm | T | A6, [R71] |
+| S11 | count a search as one write by the person (one log row, completed with the final verdict; one R14 count); log its screenshots under the requester | the changelog records what people asked for and what they saw | T | A7 |
+| S12 | accept only characters the survey found on the keyboard and that the decided character set includes; 1–39 bytes; checked in the gateway by kind | one check for every front-end (gateway R3) | T | A8 |
+| S13 | run end to end under `--sim` with a fake capture service, in the gateway's device tests | the Mini-CODAC habit; no hardware needed to develop | T | A9 |
 
-## 4. Alternatives
+## 4. Alternatives: where the work lives
 
-**Gate first:** an option is scored only if it is shown to work on the real TV, or plausibly can be.
-Weights, fixed before scoring: **reliable without anyone at the TV** 30 % · **keys and text never
-land in the wrong place** 25 % · **fits the existing contracts** 20 % · **effort** 15 % · **speed**
-10 %.
+**Gate first:** every capture goes through the gateway's log and limit (`tv-screenshot.md`: the
+gateway holds the capture key). Weights, fixed before scoring: **follows the documented layering**
+(IOCs own device control, the gateway owns policy and perception) 30 % · **safe when a layer fails**
+([R15]/[R77]) 25 % · **sees every TV command** 15 % · **effort** 15 % · **few moving parts** 15 %.
 
-| Option | Gate (2026-12-05) |
-|---|---|
-| A. Type the query in one WebSocket `send_text` (the first draft's choice) | **Fails:** YouTube's keyboard ignored it (§9) |
-| B. `TEXT:VAL` plus front-end key sequences | **Fails:** relies on the same `send_text` |
-| C. A YouTube deep link carrying the search | **Fails for now:** no documented search parameter; only video ids (`v=<id>`) are known |
-| **D. Walk YouTube's own keyboard with remote keys** | **Passes:** `up`, `enter` and `home` work inside YouTube on this TV |
-| E. YouTube's own phone-to-TV link | **Fails for now:** unofficial, no stable spec |
+| Option | Gate | Layering | Safe | Sees all | Effort | Parts | **Weighted** |
+|---|---|---|---|---|---|---|---|
+| **S. IOC controls, gateway works** (this plan) | pass | 4 | 5 | 5 | 2 | 2 | **3.80** |
+| G. Gateway does everything; IOC holds plain PVs (the previous draft) | pass | 2 | 2 | 4 | 4 | 4 | 2.90 |
+| I. IOC does everything, calling the capture service itself | **fails**: captures would skip the gateway's log and limit | — | — | — | — | — | — |
 
-**Decision (draft): D**, the only option through the gate. The first draft's scores are in this
-file's git history. **What would change it:** C replaces D the day a documented YouTube search
-parameter passes a DIAL test, because it needs no keys at all.
+- **G:** a gateway bug can press keys with nothing below it to stop them. It also can't see a direct
+  CA command, so it can't cancel on one.
+- **S** costs a hand-off protocol (§5). That is the price of having the IOC hold the key gate.
 
-**Within D: open-loop or checked.** Decided 2026-12-06: **checked by screenshot**, after each word
-or 5 characters. Captures work on this TV (`tv-screenshot.md`: a median 0.13 s, YouTube's keyboard
-and highlight box included). A check every chunk keeps a 39-byte query to about 8–10 captures, well
-within the capture limit. A capture after every key would exceed it.
+**Decision: S** (also the contributor's direction). **Sensitivity:** G overtakes S only if effort
+and parts together carry more than about 52 % of the weight.
 
-**Where the loop lives.** Decided 2026-12-06: **the gateway**. The alternatives were:
-- **The TV IOC calls the capture service directly.** It skips the gateway's capture log and limit,
-  and the IOC would need the capture key.
-- **A front-end (e.g. the MCP) runs the check.** Every front-end would need its own copy, and a
-  search from the web would run unchecked.
-- **Gateway checks, IOC types.** The two would have to pause and resume each other through PVs, a
-  handshake with its own failure modes.
+**Typing method** (from session 1, unchanged): walking YouTube's keyboard is the only option shown
+to work. A documented search deep link would replace it, because it needs no keys at all.
 
-**What follows: the gateway runs the whole search**, not only the checks. It already owns the paced
-TV key queue, the captures, the changelog and every front-end's TV writes, so it is the one place
-that can type, check and see someone else's key arrive (S4). The IOC holds no search logic, only
-two plain PVs (§7). **Cost:** the gateway grows from routing writes to running multi-step jobs
-(open risk 3).
+## 5. The hand-off: IOC controller, gateway worker
 
-## 5. Keyboard model
+**PVs** (prefix `HES:LR:TV1:`; who may write each is enforced by `access.py` for front-ends, and by
+convention for direct CA until the CA access hook exists):
 
-**Layout (unverified).** From an illustration of YouTube's TV app, not a capture of this TV. Every
-cell is **TBD (M3)** until a screenshot of the real keyboard matches it.
-
-```
-col:    0      1      2      3      4      5      6      7
-row 0   A      B      C      D      E      F      G      ⌫
-row 1   H      I      J      K      L      M      N      &123   (to the digits page: later)
-row 2   O      P      Q      R      S      T      U      ·      (empty?)
-row 3   V      W      X      Y      Z      -      '      ·      (empty?)
-row 4   [ SPACE ]     [ CLEAR ]     [ SEARCH ]                  (wide keys, ~2 columns each)
-left of col 0: suggestion chips, then the sidebar · above row 0: the search bar and mic
-```
-
-**Representation: a grid you can read, turned into moves you can trust.**
-1. **Grid:** rows of labels, with wide keys marked by the columns they span. It reads like the
-   screen, and a YouTube layout change is a reviewable diff.
-2. **Derived moves:** left/right go to the next cell in the row; up/down go to the same column; a
-   wide key covers every column it spans.
-3. **Exceptions,** each marked *measured* or *assumed*:
-   - where `up` from a wide key lands (**M4**);
-   - what `right` does into column 7's empty cells;
-   - edges: left → suggestions, up → search bar (exits); right and down → walls? (**M5**).
-
-   The planner uses measured moves only (S10).
-4. **Exit cells:** suggestions, search bar, sidebar. Never on a planned path.
-5. **Planner:** breadth-first search over the moves (about 33 cells), from the highlight's
-   **observed** position after each check, or the assumed one between checks.
-
-**Homing (S11).** The left and top edges lead off the keyboard, so homing goes the other way. If
-`right` and `down` are walls (**M5**), pressing them more times than the grid is wide puts the
-highlight on **SEARCH** (bottom-right) from anywhere on the keyboard. With checks, homing is needed
-only at the start and when a capture can't locate the highlight.
-
-**Screen reader** (the gateway's half of each check; method **TBD, M8**):
-- **Box text:** OCR of the search box crop, compared against the expected text.
-- **Highlight:** locate the focus box, then map its position to a cell of the layout grid.
-- Uncertain readings never count as matches (S15).
-- **Trained and tested on real captures from session 2:** a recorded set, kept as test fixtures
-  (TV screens with no personal content only).
-
-**Cost.** ~4.5 presses per character on a 7 × 4 grid, plus homing, space trips and the checks
-(each ~0.13 s to capture, plus the read). "lofi hip hop" ≈ 55–60 presses and 4 checks:
-
-| `TV_KEY_GAP_S` | 1.0 s (placeholder) | 0.5 s | 0.2 s |
+| PV | Type | Written by | Meaning |
 |---|---|---|---|
-| ~60 presses | ~1 min | ~30 s | ~12 s |
+| `SEARCH:VAL` | STRING ≤ 39 | front-ends, via the gateway | the query (the command) |
+| `SEARCH:RBV` | STRING | worker | the box text the last check read; severity = certainty (S10) |
+| `SEARCH:STATE` | ENUM | IOC | `IDLE`, `REQUESTED`, `RUNNING`, `DONE`, `CANCELLED`, `FAULT` |
+| `SEARCH:STAT` | STRING | IOC | human-readable detail and reason |
+| `SEARCH:JOB` | LONG | IOC | the current job id, incremented per accepted command |
+| `SEARCH:ACK` | LONG | worker | claims a job: must equal `JOB` |
+| `SEARCH:KEY` | STRING | worker | `<job>:<key>`; forwarded only under S3 |
+| `SEARCH:PROG` | STRING | worker | `<job>:<typed>/<total>` |
+| `SEARCH:HBT` | LONG | worker | heartbeat counter, at least every T_HBT/2 |
+| `SEARCH:RES` | STRING | worker | `<job>:confirmed` / `unconfirmed` / `error:<reason>` |
 
-The key gap still decides usability (**M7**).
+**State machine (owned by the IOC).**
+| From | Event | To |
+|---|---|---|
+| `IDLE`, `DONE`, `CANCELLED`, `FAULT` | `SEARCH:VAL` accepted (TV on, writes enabled) | `REQUESTED` (`JOB += 1`) |
+| `REQUESTED` | `ACK == JOB` | `RUNNING` |
+| `REQUESTED` | no ACK within T_ACK | `FAULT` |
+| `RUNNING` | `RES` for this job: `confirmed` | `DONE` |
+| `RUNNING` | `RES` for this job: `unconfirmed` / `error` | `FAULT` (`STAT` says why) |
+| `RUNNING` | no heartbeat within T_HBT | `FAULT` |
+| `REQUESTED`, `RUNNING` | any other TV command, or a new `SEARCH:VAL` | `CANCELLED` (a new search then starts as `REQUESTED`) |
+
+**Mapping to ITER's common operating states** (if Aman adopts `:COS`): `IDLE`/`DONE`/`CANCELLED` →
+Ready · `REQUESTED` → Initializing · `RUNNING` → Executing · `FAULT` → Fault · TV off → Not Ready.
+
+**Why a key goes through `SEARCH:KEY` and not `KEY:VAL`:** a write to `KEY:VAL` is a person's command,
+and it cancels the search (S4). The worker's keys need their own gated path, so the IOC can tell
+"the search pressing a key" from "someone taking over".
+
+**The person's answer.** A search outlasts the gateway's 8 s TV timeout. So the gateway answers
+`sent` once the IOC shows `REQUESTED` (with the job id), and completes that log row with the final
+verdict when `RES` arrives. Front-ends follow `SEARCH:STATE`, `PROG` and `RBV`.
 
 ## 6. Hazards and failure modes
 
 **Top-down.**
-- **People:** **privacy.** The query appears on the shared screen and in the changelog. Under the
-  2026-12-06 decision, anyone who can see the living room can read it there (gateway R9). It also
-  lands in the history of whichever YouTube account is signed in on the TV. Each check is a logged
-  capture of the shared screen (tv-screenshot's rules). No physical hazard.
-- **Equipment:** raw vendor keys can open the service menu; a key off the keyboard can open
-  YouTube's Settings (sidebar).
-- **Data:** none beyond the changelog.
+- **People:** **privacy.** The query shows on the shared screen. It is in the changelog, readable for
+  the shared area (team decision). It lands in the signed-in YouTube account's history. Each check
+  is a logged capture of a shared screen. No physical hazard; Hestia claims no safety tier here.
+- **Equipment:** raw vendor keys can open the service menu; an `enter` off the keyboard can open
+  YouTube's Settings.
 
-**Safe state:** stop pressing; the TV stays where it is; `STAT` says why.
+**Safe state:** the IOC's key gate closed; nothing pressed; `STATE` and `STAT` say why.
 
-| Part | Failure mode | Effect | Cause | Detection | Sev. | Mitigation |
-|---|---|---|---|---|---|---|
-| Key path | a key is dropped | wrong letters within one chunk | TV busy, key gap too short | the next check | Low | S13 correction; measured `TV_KEY_GAP_S` |
-| Key path | drift off the keyboard between checks | the highlight in the suggestions or sidebar | several drops within one chunk | the next check | Med | chunks ≤ 5 characters; S14 stops before any `enter`; S10 |
-| Screen reader | **false match** | a wrong query is reported `confirmed` | OCR or highlight misread | — (by construction, nothing catches it) | Med | S15: certain-or-mismatch; exact comparison; A4 on recorded captures |
-| Screen reader | false mismatch | slow, or `error` after N_FIX tries | misread | the log | Low | bounded by N_FIX; tune on recorded captures |
-| Capture | unavailable mid-search | can't check | service down, protected content, firmware update | capture error | Low | stop (fail closed, proposed); `STAT` says why |
-| Search job | stuck | holds the TV key queue | a bug, a hung capture | job age | Med | a per-search time limit T_MAX; the job counts toward `/health` |
-| Layout | YouTube update moves keys or Search | checks fail, searches error out | app update | checks fail repeatedly | Low | layout is one reviewed table; re-record captures (open risk 2) |
-| Concurrent use | keys interleave | mis-navigation | someone on the remote mid-search | the gateway sees the other write | Low | S4 |
-| Driver | a raw vendor code sent | service menu | a code built from user input | inspection | Med | the planner emits only generic keys (`up`, `enter`, …); user text never becomes a key name |
-| Input | out-of-set or oversize text | refused | a crafted value, e.g. from the MCP | gateway check | Low | S2, S5 |
-| `SEARCH:STAT` | written by someone other than the gateway | misleading status | CA isn't access-controlled yet (gateway open risk 1) | — | Low | `access.py` refuses front-end writes to it; the later CA access hook |
+| Part | Failure mode | Effect | Detection | Sev. | Mitigation |
+|---|---|---|---|---|---|
+| Worker | dies or hangs mid-search | the TV is left mid-walk | missed heartbeat | Low | S5: `FAULT`, gate closed |
+| Worker | runs away (a bug sends keys) | keys after a cancel | — | Med | S3: the IOC forwards only for the `RUNNING` job, generic keys only |
+| Hand-off | a late report from an old job | a new search moved by stale data | job id mismatch | Low | S6 |
+| IOC | down | no keys can reach the TV | the gateway's reads fail | Low | fail safe: nothing is pressed |
+| Screen reader | false match | a wrong query reported `confirmed` | nothing catches it by construction | Med | S10 certain-or-mismatch; A6 on recorded captures |
+| Key path | drops or drift between checks | wrong letters; the highlight leaves the keyboard | the next check | Low–Med | S8 chunks; S9 stop before any `enter` |
+| Layout | a YouTube update | checks fail; searches end `FAULT` | repeated check failures | Low | re-run the survey (§8 phase 1) |
+| `SEARCH:KEY` | written by direct CA | keys pressed outside a search | — | Low | S3 still limits it to a `RUNNING` job and generic keys; the CA access hook later (gateway open risk 1) |
+| Captures | more screenshots of a shared room | privacy | the changelog | Low | ~8–10 per search, each logged under the requester |
 
 ## 7. Interfaces
 
 | Boundary | Change | Who may change it |
 |---|---|---|
-| PV namespace | `HES:<A>:TV<n>:SEARCH:VAL` (STRING ≤ 39 bytes, the query) and `SEARCH:STAT` (STRING, progress); new `SEARCH` row in `docs/NAMING.md` | Aman, by PR |
-| TV IOC (`ioc/tv_ioc.py`) | the two PVs, as plain records: **no search logic**. `SEARCH:STAT` is written only by the gateway | IOC owners, by PR |
-| Gateway: write path (`gateway.py`) | a write to `SEARCH:VAL` starts a **search job** instead of a plain put. The job sends keys through the `tv_key` lane, captures through the screenshot path, writes `SEARCH:STAT`, and stops on any other TV write (S4). Verdict after the final check | Aman, by PR |
-| Gateway: access (`access.py`) | `SEARCH:VAL` in `TV_WRITABLE` and `_STRING_SIGS`; the S2/S5 check in `coerce`; `SEARCH:STAT` not writable by front-ends | Aman, by PR |
-| Gateway: search modules (new) | the YouTube keyboard (layout, moves, exits, planner) and the screen reader (box OCR, highlight). App data and logic, not vendor code (S9). The OCR method may add a gateway dependency (**M8**) | Aman, by PR |
-| Changelog | one row per search with the final verdict; each check's capture logged as `<tv>:SCREEN` under the person (tv-screenshot); internal keys not logged as separate writes (**proposed**) | Aman, by PR |
-| Driver contract (`ioc/drivers/tv/base.py`) | **no change** | — |
-| Sim driver | models the keyboard: highlight, walls, exits, drop rate; gives tests a screen reading without OCR | IOC owners, by PR |
-| Web / MCP / bot | web: a search box for `SEARCH:VAL` showing `SEARCH:STAT`; MCP gets it through `set_pv`; a bot alias later | Aman, by PR |
+| PV namespace | the ten `SEARCH:*` PVs in §5; `SEARCH` rows added to `docs/NAMING.md` before any IOC code | Aman, by PR |
+| TV IOC (`ioc/tv_ioc.py`) | the PVs; the state machine; the key gate; the watchdog; cancellation on any other TV command. Names pinned upper case; a unique `alarm_group` for `SEARCH:RBV` and `SEARCH:STATE` (`CLAUDE.md` gotchas) | IOC owners, by PR |
+| Driver contract | **no change:** the gate calls the existing `send_key` with generic keys | — |
+| Sim driver | a keyboard model (highlight, moves, walls, exits, a drop rate) built from the survey's data | IOC owners, by PR |
+| Gateway: access (`access.py`) | front-ends may write `SEARCH:VAL` only; every worker PV refused to front-ends; S12's value check | Aman, by PR |
+| Gateway: search worker (new) | polls `STATE`/`JOB` with fresh reads, not the cached poll (`CLAUDE.md`: no monitors on Windows; keep strong refs). Plans the walk, sends `SEARCH:KEY` through the `tv_key` lane, captures through the screenshot path under the requester, reads captures, reports | Aman, by PR |
+| Gateway: write path and log | `SEARCH:VAL` answers `sent` with the job id; the log row is completed with the final verdict | Aman, by PR |
+| Screen reader (in the worker) | method chosen from the survey's captures (§8 phase 2); may add a dependency | Aman, by PR |
+| Web / MCP | web: a search box plus `SEARCH:STATE`/`PROG`/`RBV`; MCP: through `set_pv` | Aman, by PR |
 
-## 8. Verification
+## 8. Plan and verification
+
+Each phase ends at a gate; nothing in a later phase starts before it.
+
+**Phase 0: review.** Aman reviews this plan (tier 2) and OKs phase 1's session.
+
+**Phase 1: layout survey with screenshots** (before any keyboard decision; S1).
+- **Needs:** the screenshot service deployed on the gateway, and Aman's OK.
+- **Path:** the gateway's `KEY:VAL` for keys and the MCP's `tv_screenshot` (or `POST /screenshot`)
+  for captures, never the TV directly. Pick a time when nobody's watching.
+- **Budget:** R14 allows 20 key writes a minute and the capture limit 30. A full survey of both
+  pages (about 33 cells × 4 directions each) is roughly 20–30 minutes of paced work.
+
+| # | Measures | Output |
+|---|---|---|
+| L1 | the key sequence to Search from a cold start; where the highlight starts | the open sequence |
+| L2 | the letters page: every cell's label and position | the letters grid |
+| L3 | the numbers page (via `&123`): every cell, and how to switch pages back and forth | the numbers grid; page-switch cost |
+| L4 | every direction from every cell, on both pages: the neighbour, a wall, or an exit (suggestions, search bar, sidebar) | the measured move graph |
+| L5 | what CLEAR, ⌫ and SEARCH do; what the results screen looks like | submit and clear; the final check |
+| L6 | T_OPEN, and how long a key takes to show on screen | wait times |
+| L7 | a key-gap sweep (1.0 / 0.5 / 0.3 / 0.2 / 0.15 s), one capture per test string | `TV_KEY_GAP_S`, T_TOTAL (shared with `write-gateway.md`'s experiment) |
+| L8 | ~50 labelled captures across both pages (varied box text, every row, wide keys, highlight off the keyboard); no personal content | the screen reader's training and test set (A6) |
+
+Results go in a survey record (layout data plus capture references) and the build journal.
+
+**Phase 2: decide the keyboard implementation, from the survey.** Decide, with the survey's data:
+- the representation (grid plus measured moves, or the move graph directly);
+- the planner;
+- whether digits are in the first character set (page-switch cost, from L3);
+- whether homing is needed, and which walls it uses (L4);
+- the screen reader's method (L8);
+- T_HBT, T_ACK, N_FIX.
+
+Record each decision with its evidence here, then Aman reviews.
+
+**Phase 3: build against the sim** (factory acceptance). In order:
+1. the PVs and `NAMING.md` rows;
+2. the IOC controller (state machine, gate, watchdog);
+3. the sim keyboard;
+4. the gateway worker;
+5. the screen reader, tested on the survey's captures.
+
+All of A3–A9 pass in the gateway's tests.
+
+**Phase 4: real TV.** A2 on the real TV (10 runs). Aman reviews with the evidence, and deploys.
 
 | Req. | Step | Expected | Evidence |
 |---|---|---|---|
-| S10 | plan every ordered pair of allowed characters | measured moves only; no exit cells | unit test (gateway) |
-| S13, A3 | sim: one dropped key at every position of a test query | exact query, `confirmed`; never on the sidebar | gateway test against the sim |
-| S14 | sim: drift into the suggestions between checks | stop at the check, no `enter`, `error` | gateway test |
-| S15, A4 | screen reader on the recorded real captures (M8) | ≥ 49/50 correct; zero false matches | test over fixtures |
-| S1 | sim: YouTube leaves the front mid-search | stop; `error`; no further keys | gateway test |
-| S3, S4 | second search mid-run; `KEY:VAL` from another front-end mid-run | old `cancelled`; no keys after it | gateway test |
-| S2, S5 | digits, `?`, `é`, `\n`, empty, 40 bytes; `LOFI` | refused with the allowed set; `LOFI` accepted as `lofi` | `gateway/tests/test_policy.py` |
-| S6 | one search: the log, R14 count, capture count, key times | one search row; R14 +1; captures logged; gaps ≥ `TV_KEY_GAP_S` | gateway test |
-| S7 | each off-normal row in §1, sim | `STAT` path and verdict as in S7 | gateway test |
-| S8 | `--sim`, writes disabled | `refused` with the reason | sim test |
-| S12, A1 | real TV, 10 runs from the home screen | 10/10 `confirmed` with the exact query, within T_TOTAL | session log, captures |
+| S1 | inspect the survey record | both pages, every cell and direction, each with a capture | survey record |
+| S2, S6 | state-machine table, sim | every transition in §5 | IOC tests |
+| S3, S5 | kill the worker mid-search; `SEARCH:KEY` while not `RUNNING` or for another job | `FAULT` within T_HBT; nothing reaches the driver | sim tests |
+| S4 | `KEY:VAL` through the gateway, and by direct CA, mid-search | `CANCELLED` before the next key | sim tests |
+| S8, S9 | one dropped key at every position; drift into the suggestions | exact query `confirmed`; stop with no `enter` | gateway device tests |
+| S10 | the screen reader on L8's captures | ≥ 49/50 correct; zero false matches | fixture test |
+| S11 | one search: log, R14, captures | one row, completed; R14 +1; captures under the requester | gateway test |
+| S12 | out-of-set, control characters, empty, 40 bytes | refused with the allowed set | `test_policy.py` |
+| S13 | the full chain under `--sim` | A3–A9 | `gateway -m devices` |
+| A2 | real TV, 10 runs | 10/10 exact, `confirmed`, within T_TOTAL | session log, captures |
 
-## 9. Measurement sessions
-
-**Session 1 (2026-12-05, Aman's OK, a roommate at the TV; WebSocket remote and read-only REST
-only).** It tested typing text directly (option A). IP Control wasn't paired, so the deployed IOC's
-pairing wasn't put at risk.
-
-| Q | Answer |
-|---|---|
-| Q1 | **No, for YouTube.** The search keyboard opened, but `send_text` never appeared in it |
-| Q2 | Text with no keyboard open (home screen; YouTube with the box closed) is **silently dropped**: no error, no event |
-| Q3 | **No keyboard event** from YouTube's keyboard (no `ms.remote.imeStart` within 8 s) |
-| Q4 | Search is the top item of YouTube's left sidebar; the way there is likely `left`, `up`, `enter` (not yet confirmed) |
-| — | `up`, `enter` and `home` work inside YouTube (the gate for D) |
-| — | The TV dropped the **first** (pairing) WebSocket connection ~3 s after its first key; later connections were stable. (The keyboard walk can use IP Control keys instead.) |
-
-**Session 2 (not yet run).** Its readback is screenshots instead of a roommate's eyes. Captures work
-on this TV (`tv-screenshot.md` §7), so session 2 waits only for them to be **deployed** and for
-Aman's OK. Read the screen with the MCP's `tv_screenshot` (or `POST /screenshot`), within the
-30-per-minute capture limit: one capture per check, not per key. It measures:
-
-| # | Measure |
-|---|---|
-| M1 | the key sequence to Search from YouTube's home, from a cold start |
-| M2 | T_OPEN: time from Search's `enter` to a usable keyboard |
-| M3 | the real layout vs §5, including column 7's empty cells and the wide keys' spans |
-| M4 | where `up` from each wide key lands; where the highlight starts when Search opens |
-| M5 | whether `right` and `down` are walls (decides homing) |
-| M6 | that CLEAR empties the box, SEARCH submits, and what the results screen looks like (the final check) |
-| M7 | the key-gap sweep: a test string at 1.0 / 0.5 / 0.3 / 0.2 / 0.15 s, with one capture of the search box per string to count dropped keys. This sets `TV_KEY_GAP_S` and T_TOTAL, shared with `write-gateway.md`'s experiment |
-| M8 | a recorded set of ~50 labelled captures (box text and highlighted key: varied text, every row, wide keys, highlight off the keyboard). It picks the screen reader's method and is its test set (A4). Screens with no personal content only |
-
-**Review gate:** Aman OKs session 2, then reviews this document with its results before anything is
-built against the real TV or reaches the Obelisk.
+**Review gates:** Aman reviews this plan before phase 1; the phase-2 decisions before phase 3; the
+evidence before deploy.
 
 **Open risks**, likelihood (L) and consequence (C):
 
 | # | Scenario | L | C | Handling |
 |---|---|---|---|---|
-| 1 | ~~A roommate reads another's searches in the changelog~~ **Accepted 2026-12-06:** searches may be visible under the shared-area rule | — | — | Decided; tell the household |
-| 2 | A YouTube update changes the layout or the screen's look, and checks start failing | Med | Low | Searches error out (safe); update the layout table and re-record captures |
-| 3 | The gateway grows from routing writes to running multi-step jobs: a new single place for bugs to stop all TV control | Med | Med | A per-job time limit, `/health` reports stuck jobs, the job is a separate module with its own tests; **Aman to weigh at review** |
-| 4 | The screen reader needs a heavy dependency (e.g. an OCR engine) in the gateway container | Med | Low–Med | M8 picks the lightest method that meets A4; template matching against the fixed keyboard may avoid OCR for the highlight |
-| 5 | `right`/`down` aren't walls, so homing as designed doesn't exist | Med | Low | With checks, the highlight's observed position replaces homing in most cases; find another wall from M5 |
-| 6 | A search lands in the signed-in YouTube account's history and recommendations | High | Low–Med | Can't be fixed in software; tell the household, or sign the TV into a shared account |
+| 1 | The hand-off protocol (ten PVs, job ids, heartbeat) is more machinery than the feature deserves | Med | Low–Med | the state machine is the only one; its tests cover every transition; G remains the fallback if Aman weighs simplicity higher |
+| 2 | CA isn't access-controlled, so the worker PVs can be written by anyone with CA access | Low today | Low | the IOC gate limits the damage; the CA access hook later (gateway open risk 1) |
+| 3 | The screen reader needs a heavy dependency in the gateway | Med | Low–Med | phase 2 picks the lightest method that meets A6 |
+| 4 | A search lands in the signed-in YouTube account's history | High | Low–Med | can't be fixed in software; tell the household |
+| 5 | The survey takes longer than budgeted under R14's 20 keys a minute | Med | Low | split it over two sessions; the letters page first |
