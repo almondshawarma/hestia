@@ -33,11 +33,19 @@ services:
     command: ["python", "puck_ioc.py"]
     depends_on: [hestia-mqtt]
 
+  # Historian: archives every numeric reading/readback the IOCs serve (discovered from ioc/, so the
+  # build context is the repo root). Give it every IOC's CA port and the IOCs' catalog settings.
   # hestia-ca2influx:
-  #   build: ../bridge
+  #   build:
+  #     context: ..
+  #     dockerfile: bridge/Dockerfile
+  #   image: hestia/bridge:latest
   #   restart: unless-stopped
   #   network_mode: host
   #   environment:
+  #     HESTIA_PRINTER_AREA: "LR"
+  #     HESTIA_LIGHTS: "${HESTIA_LIGHTS:-}"
+  #     HESTIA_FANS: "${HESTIA_FANS:-}"
   #     HESTIA_INFLUX_URL: "http://127.0.0.1:8086"
   #     HESTIA_INFLUX_TOKEN: "${HESTIA_INFLUX_TOKEN}"
   #     HESTIA_INFLUX_ORG: "helios"
