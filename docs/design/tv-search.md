@@ -100,12 +100,13 @@ front-end ──POST /write SEARCH:VAL──▶ gateway ──CA put──▶ TV
 
 ## 2. Acceptance check (drafted by Claude, not yet reviewed)
 
-1. **Layout measured first.** Before any keyboard code: every cell of the letters page **and** the
-   numbers page, and the result of every direction from every cell, recorded as data. Each entry
+1. **Layout measured first.** Before any keyboard code: every key of the letters page **and** the
+   numbers page (one screenshot each), and every move the grid can't predict (edges, wide keys,
+   gaps), recorded as data. Each entry
    cites the capture that shows it (§8 phase 1).
 2. **It works.** From the web, against the real TV starting on its home screen, a query from the
    allowed set ends `confirmed`, with YouTube showing results for exactly that query (checked by a
-   person), within **T_TOTAL (TBD, L7)**, in 10 of 10 runs.
+   person), within **T_TOTAL (TBD, phase 4)**, in 10 of 10 runs.
 3. **The IOC is in control.** With the worker killed mid-search, the IOC goes `FAULT` within T_HBT,
    and no key reaches the TV after that. A `SEARCH:KEY` write while not `RUNNING`, or for another
    job, never reaches the driver (sim tests).
@@ -114,7 +115,8 @@ front-end ──POST /write SEARCH:VAL──▶ gateway ──CA put──▶ TV
 5. **Dropped keys get caught.** In the sim, with one dropped key injected at every position of a
    test query, the job ends with the exact query, `confirmed`, and the highlight never reaches the
    sidebar.
-6. **No false confirmation.** On the survey's labelled captures, the screen reader reads the box
+6. **No false confirmation.** On ~50 labelled real captures (phase 1's, plus phase 4's first runs),
+   the screen reader reads the box
    text and the highlighted cell correctly in ≥ 49 of 50, and **never** reports a match that isn't
    there.
 7. **One write for the person.** A search is one log row with the final verdict and one count
@@ -131,7 +133,7 @@ front-end ──POST /write SEARCH:VAL──▶ gateway ──CA put──▶ TV
 
 | ID | The TV search shall… | Rationale | Ver. | Source |
 |---|---|---|---|---|
-| S1 | not fix the keyboard model (cells, moves, character set) until the layout survey has measured both the letters and numbers pages from captures | no hidden knowledge; design from evidence | I | A1, [R121] |
+| S1 | not fix the keyboard model (keys, moves, character set) until the layout survey has captured both the letters and numbers pages and probed the moves the grid can't predict | no hidden knowledge; design from evidence | I | A1, [R121] |
 | S2 | let the IOC own the search's command state (`IDLE`, `REQUESTED`, `RUNNING`, `DONE`, `CANCELLED`, `FAULT`) and its transitions | the controller of a device is its IOC | T, I | A3 |
 | S3 | forward a worker's key to the TV only while the named job is `RUNNING`, and only generic navigation keys | the IOC's absolute limit, independent of the gateway | T | A3, [R15] |
 | S4 | cancel a running search on any other TV command reaching the IOC, from any path | the person at the remote wins; direct CA included | T | A4 |
@@ -251,32 +253,44 @@ Each phase ends at a gate; nothing in a later phase starts before it.
 
 **Phase 0: review.** Aman reviews this plan (tier 2) and OKs phase 1's session.
 
-**Phase 1: layout survey with screenshots** (before any keyboard decision; S1).
+**Phase 1: layout survey with screenshots** (before any keyboard decision; S1). Two screenshots give
+the layout; a handful of targeted presses cover the moves a picture can't show.
 - **Needs:** the screenshot service deployed on the gateway, and Aman's OK.
 - **Path:** the gateway's `KEY:VAL` for keys and the MCP's `tv_screenshot` (or `POST /screenshot`)
   for captures, never the TV directly. Pick a time when nobody's watching.
-- **Budget:** R14 allows 20 key writes a minute and the capture limit 30. A full survey of both
-  pages (about 33 cells × 4 directions each) is roughly 20–30 minutes of paced work.
+- **Budget:** about 25 key presses and 15–20 captures: **about 2 minutes**, within R14's 20 key
+  writes a minute and the capture limit of 30.
 
-| # | Measures | Output |
-|---|---|---|
-| L1 | the key sequence to Search from a cold start; where the highlight starts | the open sequence |
-| L2 | the letters page: every cell's label and position | the letters grid |
-| L3 | the numbers page (via `&123`): every cell, and how to switch pages back and forth | the numbers grid; page-switch cost |
-| L4 | every direction from every cell, on both pages: the neighbour, a wall, or an exit (suggestions, search bar, sidebar) | the measured move graph |
-| L5 | what CLEAR, ⌫ and SEARCH do; what the results screen looks like | submit and clear; the final check |
-| L6 | T_OPEN, and how long a key takes to show on screen | wait times |
-| L7 | a key-gap sweep (1.0 / 0.5 / 0.3 / 0.2 / 0.15 s), one capture per test string | `TV_KEY_GAP_S`, T_TOTAL (shared with `write-gateway.md`'s experiment) |
-| L8 | ~50 labelled captures across both pages (varied box text, every row, wide keys, highlight off the keyboard); no personal content | the screen reader's training and test set (A6) |
+| # | Do | Measures | Output |
+|---|---|---|---|
+| L1 | open YouTube's search; **screenshot** | the key sequence to Search; which key is highlighted first; roughly how long the keyboard takes to appear | the open sequence; the start cell; T_OPEN |
+| L2 | (the same screenshot) | the **letters page**: every key's label and position | the letters grid |
+| L3 | move to `&123`, `enter`; **screenshot**; switch back | the **numbers page**: every key's label and position; how to change pages | the numbers grid; page-switch cost |
+| L4 | ~10–15 single presses, a **screenshot** after each, only where the grid can't predict the result: `left` from the left column, `up` from the top row, `right` into the right column's gaps, `down` from the bottom row, `up` from each wide key (SPACE, CLEAR, SEARCH) | the irregular moves: an exit (suggestions, search bar), a wall, a wrap, or which column a wide key leads to | the exceptions to the grid's moves |
+| L5 | type two letters, **screenshot**; CLEAR, **screenshot** | that the box shows typed text, and CLEAR empties it | how a check reads the box; the clear step |
 
-Results go in a survey record (layout data plus capture references) and the build journal.
+**Not probed, on purpose:** every move in the middle of the grid, which the screenshots predict. A
+move phase 1 didn't probe is treated as unknown, and the planner never relies on it (phase 2). The
+screenshot check every word or 5 characters catches any assumption that turns out wrong.
+
+**Moved out of phase 1:**
+- **The key gap** starts at the gateway's 1.0 s and is tuned on the real TV in phase 4. That run
+  also sets T_TOTAL, and it feeds `write-gateway.md`'s key-gap experiment.
+- **The screen reader's labelled captures** start with phase 1's (about 15–20). They grow to ~50
+  from phase 4's first real runs, labelled by a person, before A6 is judged.
+- **SEARCH's results screen** (the final check) is captured during phase 4's first runs.
+
+Results go in a survey record (the layout data, with the screenshot behind each entry) and the
+build journal.
 
 **Phase 2: decide the keyboard implementation, from the survey.** Decide, with the survey's data:
 - the representation (grid plus measured moves, or the move graph directly);
 - the planner;
 - whether digits are in the first character set (page-switch cost, from L3);
 - whether homing is needed, and which walls it uses (L4);
-- the screen reader's method (L8);
+- which moves the planner may use: the grid's moves plus L4's measured exceptions, never an
+  unprobed edge;
+- the screen reader's method (from phase 1's screenshots);
 - T_HBT, T_ACK, N_FIX.
 
 Record each decision with its evidence here, then Aman reviews.
@@ -286,20 +300,25 @@ Record each decision with its evidence here, then Aman reviews.
 2. the IOC controller (state machine, gate, watchdog);
 3. the sim keyboard;
 4. the gateway worker;
-5. the screen reader, tested on the survey's captures.
+5. the screen reader, tested on phase 1's screenshots.
 
-All of A3–A9 pass in the gateway's tests.
+All of A3–A5 and A7–A9 pass in the gateway's tests.
 
-**Phase 4: real TV.** A2 on the real TV (10 runs). Aman reviews with the evidence, and deploys.
+**Phase 4: real TV.** In order:
+1. a few labelled runs to grow the screen reader's captures to ~50, then judge A6;
+2. tune the key gap down from 1.0 s;
+3. A2: 10 runs.
+
+Aman reviews with the evidence, and deploys.
 
 | Req. | Step | Expected | Evidence |
 |---|---|---|---|
-| S1 | inspect the survey record | both pages, every cell and direction, each with a capture | survey record |
+| S1 | inspect the survey record | both pages' keys and the probed irregular moves, each with its screenshot | survey record |
 | S2, S6 | state-machine table, sim | every transition in §5 | IOC tests |
 | S3, S5 | kill the worker mid-search; `SEARCH:KEY` while not `RUNNING` or for another job | `FAULT` within T_HBT; nothing reaches the driver | sim tests |
 | S4 | `KEY:VAL` through the gateway, and by direct CA, mid-search | `CANCELLED` before the next key | sim tests |
 | S8, S9 | one dropped key at every position; drift into the suggestions | exact query `confirmed`; stop with no `enter` | gateway device tests |
-| S10 | the screen reader on L8's captures | ≥ 49/50 correct; zero false matches | fixture test |
+| S10 | the screen reader on the ~50 labelled real captures | ≥ 49/50 correct; zero false matches | fixture test |
 | S11 | one search: log, R14, captures | one row, completed; R14 +1; captures under the requester | gateway test |
 | S12 | out-of-set, control characters, empty, 40 bytes | refused with the allowed set | `test_policy.py` |
 | S13 | the full chain under `--sim` | A3–A9 | `gateway -m devices` |
@@ -316,4 +335,4 @@ evidence before deploy.
 | 2 | CA isn't access-controlled, so the worker PVs can be written by anyone with CA access | Low today | Low | the IOC gate limits the damage; the CA access hook later (gateway open risk 1) |
 | 3 | The screen reader needs a heavy dependency in the gateway | Med | Low–Med | phase 2 picks the lightest method that meets A6 |
 | 4 | A search lands in the signed-in YouTube account's history | High | Low–Med | can't be fixed in software; tell the household |
-| 5 | The survey takes longer than budgeted under R14's 20 keys a minute | Med | Low | split it over two sessions; the letters page first |
+| 5 | A move phase 1 didn't probe behaves differently than the grid predicts | Low | Low | the planner never uses unprobed edge moves; the next screenshot check catches the rest and the worker corrects from the observed highlight |
