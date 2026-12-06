@@ -58,7 +58,15 @@ HESTIA_POLICY=bots/policy.yaml HESTIA_GW_SECRET_WEB=dev \
 Env: `HESTIA_POLICY`, `HESTIA_GW_DB` (SQLite file, default `gateway/gateway.db`),
 `HESTIA_GW_BIND` (default `127.0.0.1`), `HESTIA_GW_PORT` (8098),
 `HESTIA_GW_SECRET_{WEB,BOT,MCP}`, `HESTIA_SWITCH_GAP_S` (3.0), `HESTIA_TV_KEY_GAP_S` (1.0, a
-placeholder until the key-timing experiment), `HESTIA_RATE_LIMIT` (20/min).
+placeholder until the key-timing experiment), `HESTIA_RATE_LIMIT` (20/min),
+`HESTIA_GW_SNAPSHOTS` (default `snapshots/` next to the log; empty turns it off),
+`HESTIA_GW_SNAPSHOT_KEEP` (7).
+
+**Backups.** Once a UTC day the gateway writes a consistent copy of the log,
+`snapshots/gateway-YYYY-MM-DD.db`, and keeps the newest 7. Back up those copies, not the live
+file: a file copy of a WAL database taken while the gateway writes can catch a checkpoint
+half-done. The alarm bot posts to Discord if the gateway stops being operational (design R17,
+`alarms/README.md`).
 
 ## Tests
 

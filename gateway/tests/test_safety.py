@@ -87,6 +87,28 @@ def test_no_log_no_action(offline):
     assert code == 503 and "log unavailable" in body["error"]
 
 
+def test_log_snapshot_is_consistent_and_rotated(tmp_path):
+    """The backup copies a consistent single-file snapshot, not the live WAL database."""
+    import sqlite3
+
+    from access import Person
+    from changelog import Changelog
+    log = Changelog(tmp_path / "log.db")
+    for i in range(5):
+        log.record(Person("olive", True, frozenset({"RMB"})), "web", "HES:LR:SW:LIGHT:VAL", i, "refused", "test")
+    snaps = tmp_path / "snapshots"
+    for day in ("2026-12-01", "2026-12-02", "2026-12-03"):   # older snapshots already there
+        (snaps / f"gateway-{day}.db").parent.mkdir(exist_ok=True)
+        (snaps / f"gateway-{day}.db").write_bytes(b"")
+    dest = log.snapshot(snaps, keep=2)
+    copy = sqlite3.connect(dest)
+    assert copy.execute("PRAGMA journal_mode").fetchone() == ("delete",)   # a plain one-file db
+    assert copy.execute("SELECT count(*) FROM log").fetchone() == (5,)
+    copy.close()
+    assert not dest.with_name(dest.name + "-wal").exists()
+    assert sorted(p.name for p in snaps.iterdir()) == ["gateway-2026-12-03.db", dest.name]
+
+
 # --- R14: at most 20 writes a minute per person -------------------------------------------------
 def test_limiter_refuses_past_the_limit():
     lim = RateLimiter(limit=20, window_s=60.0)

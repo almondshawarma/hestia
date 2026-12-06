@@ -1,10 +1,21 @@
-# Hestia alarms (`alarm_bot.py`) — SCAFFOLD
+# Hestia alarms (`alarm_bot.py`)
 
 Watches PVs over Channel Access and notifies **Discord** on threshold breaches. Rules are declarative
-(`alarms.yaml`); notification backend is abstracted (`DiscordNotifier`) so Telegram/ntfy could drop
-in later. Reads only — an alarm bot never writes PVs.
+(`alarms.yaml`); notification backend is abstracted (`DiscordNotifier`, `BotNotifier`) so
+Telegram/ntfy could drop in later. Reads only — an alarm bot never writes PVs.
 
-**Not yet deployed.** This is the scaffold; wire it up when you've made a Discord webhook.
+**Deployed** as the compose service `hestia-alarms` (`deploy/docker-compose.yml`). It posts to
+#alerts with the bot token over Discord's REST API, so it doesn't clash with the control bot's
+gateway session.
+
+## Watching the write gateway (design R17)
+
+With `HESTIA_GATEWAY_HEALTH_URL` set (the compose file sets `http://127.0.0.1:8098/health`), the
+bot also polls the gateway's `/health`. Not `operational` for 60 s
+(`HESTIA_GATEWAY_ALARM_AFTER_S`) posts one alarm with the reason and what to do: critical
+"control is DOWN" for `not`, a warning for `partly`, and a critical follow-up if `partly` turns
+into `not`. An unreachable gateway counts as `not`. When it's back, a recovery note always posts.
+It can't report the server itself going down, because it runs there too.
 
 ## Go live
 1. In Discord: Server Settings → Integrations → Webhooks → New Webhook, copy the URL.

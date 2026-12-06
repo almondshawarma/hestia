@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hestia alarm bot (SCAFFOLD) — watch PVs over Channel Access, notify Discord on threshold breaches.
+"""Hestia alarm bot — watch PVs over Channel Access and the write gateway's health, notify Discord.
 
 Reads rules from a YAML file, polls the PVs, latches each rule with an optional `for:` debounce, and
 posts to a Discord webhook on the rising edge (plus a recovery note on clear). The Notifier is
@@ -11,9 +11,9 @@ plan.
     python alarms/alarm_bot.py --config alarms/alarms.yaml
     #   --dry-run : print what would be sent instead of posting
 
-STATUS: scaffold — NOT yet deployed. To go live: create a Discord webhook, copy alarms.example.yaml
-to alarms.yaml (gitignored) and tune it, set HESTIA_DISCORD_WEBHOOK, then add the compose service in
-README.md. Reads only — an alarm bot never writes PVs.
+Deployed as the compose service `hestia-alarms`, posting to #alerts with the bot token (see
+README.md). With HESTIA_GATEWAY_HEALTH_URL set it also watches the write gateway (GatewayWatch,
+design R17). Reads only — an alarm bot never writes PVs.
 """
 from __future__ import annotations
 
@@ -157,6 +157,53 @@ def make_notifier(dry_run: bool):
     return DiscordNotifier("", dry_run=True)
 
 
+class GatewayWatch:
+    """Design R17: say so in Discord when remote control is down, with what to do about it.
+
+    Polls the write gateway's `/health` (no credential needed) and reuses Rule's debounce: a status
+    other than `operational` for `for_s` seconds fires once, and the return to operational always
+    posts a recovery note (unlike threshold rules, an outage's end is news). An unreachable gateway
+    counts as `not` operational. Blind spot: this runs on the same host, so it can't report the
+    host itself going down."""
+    ACTION = ("Remote control (web, Discord, Claude) is refused until this clears; hand switches "
+              "still work. On the server, in the hestia deploy folder: `docker compose ps "
+              "hestia-gateway` and `docker compose logs --tail 50 hestia-gateway`.")
+
+    def __init__(self, url: str, for_s: float = 60.0, timeout: float = 2.0):
+        self.url, self.timeout = url, timeout
+        self.rule = Rule(name="gateway-down", pv=url, op="<", threshold=1.0, severity="critical",
+                         message="", for_s=for_s)
+        self.status, self.reasons = "operational", []
+        self.fired: str | None = None        # the status we last alarmed on, while firing
+
+    def read(self) -> tuple[str, list[str]]:
+        try:
+            with urllib.request.urlopen(self.url, timeout=self.timeout) as r:
+                h = json.load(r)
+            return str(h.get("status", "not")), [str(x) for x in h.get("reasons", [])]
+        except Exception as exc:  # noqa: BLE001 (any failure to answer is "not operational")
+            return "not", [f"gateway unreachable ({type(exc).__name__})"]
+
+    def step(self, now: float) -> tuple[str, str, str] | None:
+        """Poll once. Returns (title, message, severity) to send, or None."""
+        status, reasons = self.read()
+        if status != "operational":
+            self.status, self.reasons = status, reasons     # remember what it was while down
+        edge = self.rule.evaluate(1.0 if status == "operational" else 0.0, now)
+        why = "; ".join(self.reasons) or "no reason given"
+        escalated = edge is None and self.fired == "partly" and status == "not"
+        if edge == "fire" or escalated:
+            self.fired = self.status
+            if self.status == "not":
+                return ("Hestia control is DOWN", f"{why}. {self.ACTION}", "critical")
+            return ("Hestia control is degraded", f"{why}. Writes may hang or fail. {self.ACTION}",
+                    "warning")
+        if edge == "clear":
+            self.fired = None
+            return ("Hestia control is back", f"The gateway is operational again (was: {why}).", "info")
+        return None
+
+
 def load_rules(path: str) -> list[Rule]:
     import yaml
     cfg = yaml.safe_load(open(path)) or {}
@@ -193,6 +240,11 @@ def main() -> None:
     ap.add_argument("--interval", type=float, default=3.0, help="poll seconds")
     ap.add_argument("--dry-run", action="store_true", help="print instead of posting to Discord")
     ap.add_argument("--recover", action="store_true", help="also notify when a rule clears")
+    ap.add_argument("--gateway-health", default=os.environ.get("HESTIA_GATEWAY_HEALTH_URL", ""),
+                    help="the write gateway's /health URL; empty = don't watch it (design R17)")
+    ap.add_argument("--gateway-for", type=float,
+                    default=float(os.environ.get("HESTIA_GATEWAY_ALARM_AFTER_S", "60")),
+                    help="seconds not operational before alarming (R17: alarm within 2 min)")
     args = ap.parse_args()
 
     rules = load_rules(args.config)
@@ -207,7 +259,9 @@ def main() -> None:
                        ctx.get_pvs(*sorted({r.pv for r in rules}))))
     print(f"[alarms] watching {len(pv_objs)} PVs, {len(rules)} rules "
           f"({'DRY-RUN' if args.dry_run else 'Discord'})", flush=True)
-    notifier.send("Hestia alarms online", f"Watching {len(pv_objs)} PVs, {len(rules)} rules.", "info")
+    watch = GatewayWatch(args.gateway_health, for_s=args.gateway_for) if args.gateway_health else None
+    notifier.send("Hestia alarms online", f"Watching {len(pv_objs)} PVs, {len(rules)} rules"
+                  f"{', and the write gateway' if watch else ''}.", "info")
 
     while True:
         now = time.monotonic()
@@ -221,6 +275,10 @@ def main() -> None:
                 notifier.send(rule.name, f"{rule.message} ({rule.pv} = {value})", rule.severity)
             elif edge == "clear" and args.recover:
                 notifier.send(f"{rule.name} cleared", f"{rule.pv} = {value}", "info")
+        if watch:
+            note = watch.step(now)
+            if note:
+                notifier.send(*note)
         time.sleep(args.interval)
 
 

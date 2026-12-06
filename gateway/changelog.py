@@ -12,6 +12,7 @@ write is in flight (or forever, if the gateway died during it).
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -76,6 +77,29 @@ class Changelog:
         row = self.begin(person, frontend, pv, value)
         self.finish(row, verdict, reason)
         return row
+
+    def snapshot(self, dest_dir: str | Path, keep: int = 7) -> Path:
+        """Write today's consistent copy of the log to dest_dir/gateway-YYYY-MM-DD.db (UTC) and keep
+        the newest `keep`. The backup job copies the volume while the gateway runs, and a file copy
+        of a WAL database can catch a checkpoint half-done; SQLite's backup API copies one
+        transaction-consistent state instead. The copy is a single file (no -wal)."""
+        dest_dir = Path(dest_dir)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / time.strftime("gateway-%Y-%m-%d.db", time.gmtime())
+        tmp = dest.with_suffix(".tmp")
+        out = sqlite3.connect(tmp)
+        try:
+            with self._lock:                    # a few ms for a log this size; writes wait
+                self._db.backup(out)
+            # the backup copies the WAL flag in the header; make the copy a plain one-file database
+            # so opening it later (a restore, a query) doesn't grow -wal/-shm files beside it
+            out.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            out.close()
+        os.replace(tmp, dest)                   # a reader never sees a half-written snapshot
+        for old in sorted(dest_dir.glob("gateway-*.db"))[:-keep]:
+            old.unlink()
+        return dest
 
     def entries(self, viewer: Person, limit: int = 100) -> list[dict]:
         """Newest first, filtered (R9): an entry is yours to see if you sent it, or if its PV is

@@ -153,7 +153,8 @@ def pace_class(pv: str) -> str | None:
 class Gateway:
     def __init__(self, *, policy_path: str | Path, db_path: str | Path, secrets: dict[str, str],
                  names: list[str], switch_gap_s: float = 3.0, tv_key_gap_s: float = 1.0,
-                 rate_limit: int = 20, rate_window_s: float = 60.0, poll_s: float = 1.0):
+                 rate_limit: int = 20, rate_window_s: float = 60.0, poll_s: float = 1.0,
+                 snapshot_dir: str | Path | None = None, snapshot_keep: int = 7):
         self.names = sorted(set(names))
         self.catalog = set(self.names)
         self.secrets = {s: fe for fe, s in secrets.items() if s}     # secret -> front-end name
@@ -169,6 +170,8 @@ class Gateway:
         self.cache: dict[str, dict] = {}
         self.chans: dict = {}
         self.ca_last_ok = time.time()
+        self.snapshot_dir = Path(snapshot_dir) if snapshot_dir else None
+        self.snapshot_keep = snapshot_keep
 
     # --- policy (re-read whenever the file changes; invalid -> every write refused, R10) ---
     def people(self) -> People | None:
@@ -195,7 +198,22 @@ class Gateway:
     def start(self) -> "Gateway":
         self.people()
         threading.Thread(target=self._poller, name="ca-poller", daemon=True).start()
+        if self.snapshot_dir:
+            threading.Thread(target=self._snapshotter, name="log-snapshot", daemon=True).start()
         return self
+
+    def _snapshotter(self) -> None:
+        """Once a UTC day (checked hourly, and at start), a consistent copy of the changelog for the
+        backup job to pick up. A failure is printed, not raised: backups don't gate control."""
+        while True:
+            today = self.snapshot_dir / time.strftime("gateway-%Y-%m-%d.db", time.gmtime())
+            if not today.exists():
+                try:
+                    print(f"[gateway] log snapshot -> {self.log.snapshot(self.snapshot_dir, self.snapshot_keep)}",
+                          flush=True)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[gateway] LOG SNAPSHOT FAILED: {exc!r}", flush=True)
+            time.sleep(3600)
 
     def _connect(self):
         from caproto.threading.client import Context
@@ -458,14 +476,18 @@ def pv_names() -> list[str]:
 def main() -> None:
     env = os.environ.get
     secrets = {fe: env(f"HESTIA_GW_SECRET_{fe.upper()}", "") for fe in ("web", "bot", "mcp")}
+    db_path = Path(env("HESTIA_GW_DB", str(HERE / "gateway.db")))
     gw = Gateway(
         policy_path=env("HESTIA_POLICY", str(REPO / "bots" / "policy.yaml")),
-        db_path=env("HESTIA_GW_DB", str(HERE / "gateway.db")),
+        db_path=db_path,
         secrets=secrets, names=pv_names(),
         switch_gap_s=float(env("HESTIA_SWITCH_GAP_S", "3.0")),
         # PLACEHOLDER until the key-timing experiment sets it (see the design's "Experiment").
         tv_key_gap_s=float(env("HESTIA_TV_KEY_GAP_S", "1.0")),
         rate_limit=int(env("HESTIA_RATE_LIMIT", "20")),
+        # daily consistent copies of the log, next to it, for the backup job (empty: off)
+        snapshot_dir=env("HESTIA_GW_SNAPSHOTS", str(db_path.parent / "snapshots")) or None,
+        snapshot_keep=int(env("HESTIA_GW_SNAPSHOT_KEEP", "7")),
     ).start()
     bind, port = env("HESTIA_GW_BIND", "127.0.0.1"), int(env("HESTIA_GW_PORT", "8098"))
     missing = [fe for fe, s in secrets.items() if not s]

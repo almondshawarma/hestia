@@ -175,6 +175,9 @@ services:
       EPICS_CA_ADDR_LIST: "192.168.8.10 192.168.8.10:5075 192.168.8.10:5076 192.168.8.10:5077"
       EPICS_CA_AUTO_ADDR_LIST: "no"
       HESTIA_ALERTS_CHANNEL: "alerts"
+      # R17: alarm when the write gateway is not operational for 60 s (host network, so the
+      # gateway's loopback-only port is reachable here)
+      HESTIA_GATEWAY_HEALTH_URL: "http://127.0.0.1:8098/health"
     volumes:
       - ../alarms/alarms.yaml:/app/alarms.yaml:ro
     depends_on: [hestia-ioc-puck]
