@@ -8,12 +8,12 @@ living room may capture (they can already control the TV), every capture is logg
 isn't told; the measurement session (§7) is approved. The rest is not yet reviewed.
 Values marked **TBD (Qn)** come from the measurement session in §7.
 
-> **Session result, 2026-12-05: A′ fails the gate on this TV.** The set runs **Tizen 10.0**. Its
-> only capture library (`libvideo-capture.so`) loads `libtzcapturec.so`, which the platform refuses
-> to any app we can install: `Operation not permitted` (TrustZone). Getting past that would mean
-> defeating the TV's security sandbox, which Hestia rules out. The service was uninstalled the same
-> night. What remains is §3's re-score: B (a camera) only with the household's agreement, and D
-> (readbacks without pixels). See §7.
+> **Session result, 2026-12-05: A′ passes the gate, with a Partner certificate.** The set runs
+> **Tizen 10.0**. Signed with a *Public* distributor certificate, every capture failed:
+> `libtzcapturec.so: Operation not permitted`. Signed with a **Partner** certificate (issued by
+> Samsung's own Certificate Manager for this TV's DUID; TizenAmbilight's finding), the same build
+> captures the home screen and YouTube's search keyboard in a median 0.13 s. No sandbox bypass is
+> involved. Q4–Q9 are still open. See §7.
 
 This does not touch the TV-search work ([`tv-search.md`](tv-search.md) on its branch): no change to
 `gateway/access.py`, `ioc/drivers/tv/`, or `ioc/tv_ioc.py`. §5 says where the two meet.
@@ -83,7 +83,7 @@ Weights, fixed before scoring: **privacy** 35 % · **reliability** 25 % · **eff
 | **A′** | 4 (sees only the screen) | 2 (private library, firmware updates) | 3 | 1 | 4 | **2.90** |
 | B | 1 (a camera in the shared room) | 3 | 2 | 5 | 4 | 2.55 |
 
-**Decision (draft): A′, if it passes the gate. It didn't (2026-12-05, §7).** **Sensitivity:** B overtakes A′ if privacy weighs
+**Decision (draft): A′.** It passed the gate on 2026-12-05 once signed with a Partner certificate (§7). **Sensitivity:** B overtakes A′ if privacy weighs
 under about 26 % (the rest scaled up), and ties if a hood physically limits the camera to the screen
 (privacy 2 → 2.90). If A′ fails the gate, B goes ahead only with all four residents' agreement: a
 camera in a shared room is their decision, not a code review's.
@@ -175,8 +175,13 @@ build (`tv/tvshot/`), never TVShot as published.
 | Q | Answer |
 |---|---|
 | Q1 | **Developer Mode exists** (Apps tab, code 12345; digits sent over the WebSocket remote didn't open it, entering them from the user's side did). Host IP set to the Obelisk; `sdb` answered. **The SDK's default certificate is refused** (`Check certificate error: Invalid certificate chain`). A Samsung certificate (Tizen Studio 6.1 Certificate Manager, *Public* privilege, this TV's DUID) installs and starts the package |
-| Q2 | **No.** `/ping` reports `tizen=10.0`, only the Tizen 8+ library present. Every capture throws: `libvideo-capture.so` → `libtzcapturec.so: cannot open shared object file: Operation not permitted`. The key check worked (no key → 401) |
-| Q3–Q9 | Moot once Q2 failed |
+| Q2 | **With Public: no.** `/ping` reports `tizen=10.0`. Every capture fails: `libvideo-capture.so` → `libtzcapturec.so: Operation not permitted`. **With Partner: yes.** Re-signed with a Partner distributor certificate (same author certificate), `screen` (`secvideo_api_capture_screen`) and `ui` (`dc_request_capture_to_file_sync`) both return the home screen and YouTube's search keyboard, focus box included, recognizably; `video` (`secvideo_api_capture_video_main`) returned only 240 rows and isn't used. The key check worked (no key → 401) |
+| Q3 | `screen`: 720×540 (the scaler's limit, 4:3, so it must be stretched to 16:9 for display); median 0.13 s, max 0.46 s over 10 shots at 1/s, end to end from the Obelisk. `ui`: 1.2 s, PNG |
+| Q4–Q9 | **Open:** playback impact, standby, DRM, power cycle, mirroring, Developer Mode off |
+
+Credit where due: the Partner-certificate finding and the `ui`/`video` struct layouts are
+TizenAmbilight's; the service idea and the `screen` entry point are TVShot's
+(`tv/tvshot/README.md`, `NOTICE`).
 
 Also found: the TV IOC's WebSocket remote is now paired (token in its `/data` volume), and the TV
 drops the first connection right after pairing (as `tv-search.md` §8 saw).

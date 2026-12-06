@@ -6,7 +6,7 @@ docs/design/tv-screenshot.md §7). Standard library only.
   python3 tvshot.py install <file.tpk>   push and install, then start it
   python3 tvshot.py start | stop | uninstall
   python3 tvshot.py ping
-  python3 tvshot.py shot out.png [WxH]   one screenshot (default 960x540), with its timing
+  python3 tvshot.py shot out.png [ui|video|screen] [WxH]   one screenshot (default ui, 960x540)
 
 Env: HESTIA_TV_HOST (the TV's address), HESTIA_TVSHOT_KEY (the key built into the package).
 """
@@ -41,15 +41,18 @@ def ping() -> str:
         return r.read().decode().strip()
 
 
-def grab(w: int = 960, h: int = 540) -> tuple[int, int, int, bytes, bytes, float]:
-    req = urllib.request.Request(f"http://{host()}:{PORT}/screenshot?w={w}&h={h}",
+def grab(mode: str = "ui", w: int = 960, h: int = 540) -> tuple[bytes | None, int, int, int, bytes, bytes, float]:
+    """(png or None, width, height, format, Y, UV, seconds). Mode ui answers a PNG; the others NV12."""
+    req = urllib.request.Request(f"http://{host()}:{PORT}/screenshot?mode={mode}&w={w}&h={h}",
                                  headers={"X-Hestia-Key": os.environ.get("HESTIA_TVSHOT_KEY", "")})
     t0 = time.monotonic()
     with urllib.request.urlopen(req, timeout=20) as r:
         body = r.read()
         width, height = int(r.headers["X-Width"]), int(r.headers["X-Height"])
+        if r.headers.get("Content-Type") == "image/png":
+            return body, width, height, -1, b"", b"", time.monotonic() - t0
         fmt, ysize = int(r.headers["X-Format"]), int(r.headers["X-YSize"])
-    return width, height, fmt, body[:ysize], body[ysize:], time.monotonic() - t0
+    return None, width, height, fmt, body[:ysize], body[ysize:], time.monotonic() - t0
 
 
 def to_rgb(w: int, h: int, fmt: int, y: bytes, uv: bytes) -> bytearray:
@@ -91,13 +94,17 @@ def main(argv: list[str]) -> None:
         print(ping())
     elif cmd == "shot":
         out = argv[1] if len(argv) > 1 else "shot.png"
-        w, h = map(int, argv[2].split("x")) if len(argv) > 2 else (960, 540)
+        mode = argv[2] if len(argv) > 2 else "ui"
+        w, h = map(int, argv[3].split("x")) if len(argv) > 3 else (960, 540)
         try:
-            width, height, fmt, y, uv, dt = grab(w, h)
+            png, width, height, fmt, y, uv, dt = grab(mode, w, h)
         except urllib.error.HTTPError as e:
             sys.exit(f"HTTP {e.code}: {e.read().decode().strip()}")
-        write_png(out, width, height, to_rgb(width, height, fmt, y, uv))
-        print(f"{out}: {width}x{height} format {fmt}, fetched in {dt:.2f} s")
+        if png is not None:
+            Path(out).write_bytes(png)
+        else:
+            write_png(out, width, height, to_rgb(width, height, fmt, y, uv))
+        print(f"{out}: {mode} {width}x{height}, fetched in {dt:.2f} s")
     else:
         s = SDB(host())
         if cmd == "info":

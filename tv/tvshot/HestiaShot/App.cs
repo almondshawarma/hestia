@@ -1,14 +1,21 @@
 // HestiaShot: one screenshot at a time of the living-room TV, for the Hestia gateway.
 //
-// Trimmed from TVShot (github.com/getuliobr/samsung-tv-remote, MIT, credit to its author and to
-// HyperTizen for the capture entry points). Kept: the plain whole-screen capture. Dropped: the
-// debug and experimental endpoints (one of them calls any virtual-table slot a request names), the
-// tiled high-resolution mode (it pauses playback), and the CORS header. Added: a key, a size cap,
-// and one request at a time. Design: docs/design/tv-screenshot.md.
+// Built on what two MIT projects found: TVShot (github.com/getuliobr/samsung-tv-remote) and
+// TizenAmbilight (github.com/RitwickVerma/TizenAmbilight), which recovered the entry points and
+// struct layouts below and proved them on 2025 Samsung sets (Tizen 9 and 10). Credit to both, and
+// to HyperTizen. Capture needs the package signed with a Samsung PARTNER-privilege distributor
+// certificate: with Public, the capture libraries can't load libtzcapturec.so (EPERM).
 //
-//   GET /ping                     -> "ok tizen=<version> libs=<which capture libraries exist>"
-//   GET /screenshot?w=960&h=540   (header X-Hestia-Key) -> raw frame: Y plane, then UV plane;
-//       headers X-Width, X-Height, X-Format (0 = 4:2:0 NV12, 1 = 4:2:2, 2 = 4:4:4), X-YSize, X-UVSize
+// Deliberately absent: debug endpoints, arbitrary native calls, the tiled high-resolution mode
+// (it pauses playback), CORS. Added: a key, a size cap, one request at a time.
+// Design: docs/design/tv-screenshot.md.
+//
+//   GET /ping -> "ok tizen=<version> ..." (no key: says only that it's alive)
+//   GET /screenshot?mode=ui|video|screen&w=960&h=540   (header X-Hestia-Key)
+//     ui     the app/menu layer (what a keyboard or dialog is drawn on), as a PNG (image/png)
+//     video  the playing video plane, raw NV12: Y plane then UV plane (application/octet-stream)
+//     screen whole screen if this firmware still exports it, raw NV12
+//   Raw frames carry X-Width, X-Height, X-Format (0 = NV12), X-YSize, X-UVSize.
 //
 // The key is res/key.txt, put in at build time and never committed. Without it every screenshot
 // is refused (fail closed).
@@ -24,86 +31,144 @@ using Tizen.Applications;
 
 namespace HestiaShot
 {
-    public static class Capture
+    static class Native
     {
-        const string LibT7 = "/usr/lib/libsec-video-capture.so.0";      // Tizen 7 and older
-        const string LibT8 = "/usr/lib/libvideo-capture.so.0.1.0";      // Tizen 8 and newer
+        const int RTLD_NOW = 2;
+        [DllImport("libdl.so.2")] static extern IntPtr dlopen(string file, int flags);
+        [DllImport("libdl.so.2")] static extern IntPtr dlsym(IntPtr handle, string name);
+        [DllImport("libdl.so.2")] static extern IntPtr dlerror();
 
-        [DllImport(LibT7, CallingConvention = CallingConvention.Cdecl, EntryPoint = "secvideo_api_capture_screen")]
-        static extern int CaptureT7(int w, int h, IntPtr info);
-
-        [DllImport(LibT8, CallingConvention = CallingConvention.Cdecl, EntryPoint = "getInstance")]
-        static extern IntPtr GetInstanceT8();
-
-        [UnmanagedFunctionPointer(CallingConvention.ThisCall)]
-        delegate int CaptureT8Fn(IntPtr self, int w, int h, IntPtr info);
-
-        static IntPtr _t8;
-        static CaptureT8Fn _t8Capture;
-
-        public static string TizenVersion
+        static string Err()
         {
-            get
-            {
-                Tizen.System.Information.TryGetValue("http://tizen.org/feature/platform.version", out string v);
-                return v ?? "?";
-            }
+            IntPtr p = dlerror();
+            return p == IntPtr.Zero ? "" : Marshal.PtrToStringAnsi(p);
         }
 
-        static int TizenMajor => int.TryParse(TizenVersion.Split('.')[0], out int m) ? m : 0;
-
-        public static string Libs => $"t7={File.Exists(LibT7)} t8={File.Exists(LibT8)}";
-
-        static int Call(int w, int h, IntPtr info)
+        /// The function's address, or an error string naming what failed.
+        public static IntPtr Resolve(string lib, string symbol, out string error)
         {
-            if (TizenMajor < 8)
-                return CaptureT7(w, h, info);
-            if (_t8 == IntPtr.Zero)
-            {
-                _t8 = GetInstanceT8();
-                if (_t8 == IntPtr.Zero) return -1000;
-                IntPtr vtable = Marshal.ReadIntPtr(_t8);
-                IntPtr fn = Marshal.ReadIntPtr(vtable, 3 * IntPtr.Size);   // slot 3: capture the screen
-                _t8Capture = Marshal.GetDelegateForFunctionPointer<CaptureT8Fn>(fn);
-            }
-            return _t8Capture(_t8, w, h, info);
+            error = null;
+            Err();
+            IntPtr h = dlopen(lib, RTLD_NOW);
+            if (h == IntPtr.Zero) { error = $"dlopen {lib}: {Err()}"; return IntPtr.Zero; }
+            IntPtr f = dlsym(h, symbol);
+            if (f == IntPtr.Zero) { error = $"dlsym {symbol}: {Err()}"; return IntPtr.Zero; }
+            return f;
         }
+    }
 
-        /// (result, width, height, format, Y bytes, UV bytes). Result < 0 is the library's error.
-        public static (int, int, int, int, byte[], byte[]) Grab(int w, int h)
+    public class Frame
+    {
+        public int Rc;
+        public string Error;
+        public byte[] Png;                  // mode ui
+        public int W, H, Format;            // modes video/screen
+        public byte[] Y, UV;
+    }
+
+    /// The app/menu layer, via libdisplay-capture-api: dc_request_capture_to_file_sync writes a PNG.
+    /// _dc_capt_req_data is 296 bytes (offsets from TizenAmbilight's disassembly, ARM32).
+    static class UiCapture
+    {
+        const string Lib = "/usr/lib/libdisplay-capture-api.so.0.0";
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int Fn(IntPtr req);
+        static Fn _fn;
+
+        public static Frame Grab(int w, int h)
         {
-            int ySize = w * h, uvSize = w * h * 2;      // room for 4:2:0, 4:2:2 and 4:4:4
-            int ps = IntPtr.Size;
-            IntPtr pY = Marshal.AllocHGlobal(ySize), pUV = Marshal.AllocHGlobal(uvSize);
-            IntPtr info = Marshal.AllocHGlobal(1024);   // the native struct may be bigger than known
+            var f = new Frame();
+            if (_fn == null)
+            {
+                IntPtr p = Native.Resolve(Lib, "dc_request_capture_to_file_sync", out f.Error);
+                if (p == IntPtr.Zero) { f.Rc = -1000; return f; }
+                _fn = Marshal.GetDelegateForFunctionPointer<Fn>(p);
+            }
+            string dir = Application.Current.DirectoryInfo.Data.TrimEnd('/');
+            string name = "shot.png";
+            IntPtr req = Marshal.AllocHGlobal(296), d = Marshal.StringToHGlobalAnsi(dir),
+                   n = Marshal.StringToHGlobalAnsi(name);
             try
             {
-                for (int i = 0; i < 1024; i += 4) Marshal.WriteInt32(info, i, 0);
-                Marshal.WriteInt32(info, 0, ySize);
-                Marshal.WriteInt32(info, 4, uvSize);
-                Marshal.WriteIntPtr(info, 16, pY);
-                Marshal.WriteIntPtr(info, 16 + ps, pUV);
-                int res = Call(w, h, info);
-                int rw = Marshal.ReadInt32(info, 8), rh = Marshal.ReadInt32(info, 12);
-                int fmt = Marshal.ReadInt32(info, 16 + 2 * ps);
-                if (res < 0) return (res, rw, rh, fmt, null, null);
-                if (rw <= 0 || rw > w) rw = w;
-                if (rh <= 0 || rh > h) rh = h;
-                if (fmt < 0 || fmt > 2) fmt = 0;
-                int ry = rw * rh;
-                int ruv = fmt == 1 ? rw * rh : fmt == 2 ? rw * rh * 2 : rw * rh / 2;
-                var y = new byte[ry];
-                var uv = new byte[ruv];
-                Marshal.Copy(pY, y, 0, ry);
-                Marshal.Copy(pUV, uv, 0, ruv);
-                return (res, rw, rh, fmt, y, uv);
+                for (int i = 0; i < 296; i++) Marshal.WriteByte(req, i, 0);
+                Marshal.WriteInt32(req, 0x00, 4);       // app_type
+                Marshal.WriteInt32(req, 0x04, 0);       // capture_mode (only 0 works)
+                Marshal.WriteInt32(req, 0x08, 0);       // compress_type: PNG
+                Marshal.WriteInt32(req, 0x0c, 90);      // jpeg_quality: unused for PNG, never 0
+                Marshal.WriteIntPtr(req, 0x10, d);      // dir_path
+                Marshal.WriteIntPtr(req, 0x14, n);      // file_name
+                Marshal.WriteInt32(req, 0x18, w);
+                Marshal.WriteInt32(req, 0x1c, h);
+                f.Rc = _fn(req);
+                f.W = Marshal.ReadInt32(req, 0x20);
+                f.H = Marshal.ReadInt32(req, 0x24);
+                string ret = Marshal.PtrToStringAnsi(IntPtr.Add(req, 0x28)) ?? "";
+                if (f.Rc != 0) { f.Error = $"rc={f.Rc}"; return f; }
+                string path = ret.Length > 0 ? ret : Path.Combine(dir, name);
+                if (!File.Exists(path)) { f.Rc = -1001; f.Error = $"no file at {path}"; return f; }
+                f.Png = File.ReadAllBytes(path);
+                File.Delete(path);              // nothing is kept on the TV either
+                return f;
             }
             finally
             {
-                Marshal.FreeHGlobal(pY);
-                Marshal.FreeHGlobal(pUV);
-                Marshal.FreeHGlobal(info);
+                Marshal.FreeHGlobal(n); Marshal.FreeHGlobal(d); Marshal.FreeHGlobal(req);
             }
+        }
+    }
+
+    /// The video plane (or the whole screen, if exported), via libvideo-capture: NV12 into our buffers.
+    /// secvideo_capture_param: +0x00 y size, +0x04 c size, +0x08 ret w, +0x0c ret h, +0x10 y ptr,
+    /// +0x14 c ptr, +0x1c color format, +0x2c y pitch, +0x30 c pitch (TizenAmbilight, ARM32).
+    static class PlaneCapture
+    {
+        const string Lib = "/usr/lib/libvideo-capture.so.0.1.0";
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int Fn(int w, int h, IntPtr param);
+        static readonly Dictionary<string, Fn> _fns = new Dictionary<string, Fn>();
+
+        public static Frame Grab(string symbol, int w, int h)
+        {
+            var f = new Frame();
+            if (!_fns.TryGetValue(symbol, out Fn fn))
+            {
+                IntPtr p = Native.Resolve(Lib, symbol, out f.Error);
+                if (p == IntPtr.Zero) { f.Rc = -1000; return f; }
+                fn = _fns[symbol] = Marshal.GetDelegateForFunctionPointer<Fn>(p);
+            }
+            int ySize = w * h, cSize = w * h;   // NV12 needs w*h/2 for C; give it room
+            IntPtr pY = Marshal.AllocHGlobal(ySize), pC = Marshal.AllocHGlobal(cSize),
+                   prm = Marshal.AllocHGlobal(256);
+            try
+            {
+                for (int i = 0; i < 256; i += 4) Marshal.WriteInt32(prm, i, 0);
+                Marshal.WriteInt32(prm, 0x00, ySize);
+                Marshal.WriteInt32(prm, 0x04, cSize);
+                Marshal.WriteIntPtr(prm, 0x10, pY);
+                Marshal.WriteIntPtr(prm, 0x14, pC);
+                f.Rc = fn(w, h, prm);
+                f.W = Marshal.ReadInt32(prm, 0x08);
+                f.H = Marshal.ReadInt32(prm, 0x0c);
+                f.Format = Marshal.ReadInt32(prm, 0x1c);
+                int yPitch = Marshal.ReadInt32(prm, 0x2c), cPitch = Marshal.ReadInt32(prm, 0x30);
+                if (f.Rc != 0) { f.Error = f.Rc == -4 ? "protected content on screen" : $"rc={f.Rc}"; return f; }
+                if (f.W <= 0 || f.W > w) f.W = w;
+                if (f.H <= 0 || f.H > h) f.H = h;
+                if (yPitch < f.W || yPitch > w) yPitch = f.W;
+                if (cPitch < f.W || cPitch > w) cPitch = f.W;
+                f.Y = Unpitch(pY, f.W, f.H, yPitch);
+                f.UV = Unpitch(pC, f.W, f.H / 2, cPitch);
+                return f;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(pY); Marshal.FreeHGlobal(pC); Marshal.FreeHGlobal(prm);
+            }
+        }
+
+        static byte[] Unpitch(IntPtr src, int w, int rows, int pitch)
+        {
+            var out_ = new byte[w * rows];
+            for (int r = 0; r < rows; r++) Marshal.Copy(IntPtr.Add(src, r * pitch), out_, r * w, w);
+            return out_;
         }
     }
 
@@ -112,6 +177,15 @@ namespace HestiaShot
         const int Port = 18765;
         const int MaxW = 960, MaxH = 540;
         static byte[] _key;
+
+        static string TizenVersion
+        {
+            get
+            {
+                Tizen.System.Information.TryGetValue("http://tizen.org/feature/platform.version", out string v);
+                return v ?? "?";
+            }
+        }
 
         public static void Run()
         {
@@ -174,7 +248,7 @@ namespace HestiaShot
 
             if (path == "/ping")
             {
-                Send(stream, 200, $"ok tizen={Capture.TizenVersion} {Capture.Libs} key={(_key != null)}\n");
+                Send(stream, 200, $"ok tizen={TizenVersion} key={(_key != null)}\n");
                 return;
             }
             if (path != "/screenshot")
@@ -191,29 +265,36 @@ namespace HestiaShot
             int w = Clamp(Int(query, "w", MaxW), 64, MaxW), h = Clamp(Int(query, "h", MaxH), 36, MaxH);
             w -= w % 2;
             h -= h % 2;
-            (int, int, int, int, byte[], byte[]) shot;
+            query.TryGetValue("mode", out string mode);
+            mode = mode ?? "ui";
+            Frame f;
             try
             {
-                shot = Capture.Grab(w, h);
+                if (mode == "ui") f = UiCapture.Grab(w, h);
+                else if (mode == "video") f = PlaneCapture.Grab("secvideo_api_capture_video_main", w, h);
+                else if (mode == "screen") f = PlaneCapture.Grab("secvideo_api_capture_screen", w, h);
+                else { Send(stream, 400, "mode is ui, video or screen\n"); return; }
             }
-            catch (Exception ex)    // a missing library or entry point: say which, to a keyed caller
+            catch (Exception ex)
             {
                 Send(stream, 500, $"capture threw {ex.GetType().Name}: {ex.Message}\n");
                 return;
             }
-            var (res, rw, rh, fmt, y, uv) = shot;
-            if (res < 0)
+            if (f.Error != null)
             {
-                string why = res == -4 ? "protected content on screen" : res == -2 ? "scaler failure" :
-                             res == -1000 ? "capture library unavailable" : "capture failed";
-                Send(stream, 503, $"error {res}: {why} (w={rw} h={rh} fmt={fmt})\n");
+                Send(stream, 503, $"{mode}: {f.Error}\n");
                 return;
             }
-            var body = new byte[y.Length + uv.Length];
-            Buffer.BlockCopy(y, 0, body, 0, y.Length);
-            Buffer.BlockCopy(uv, 0, body, y.Length, uv.Length);
+            if (f.Png != null)
+            {
+                Send(stream, 200, f.Png, "image/png", $"X-Width: {f.W}\r\nX-Height: {f.H}\r\n");
+                return;
+            }
+            var body = new byte[f.Y.Length + f.UV.Length];
+            Buffer.BlockCopy(f.Y, 0, body, 0, f.Y.Length);
+            Buffer.BlockCopy(f.UV, 0, body, f.Y.Length, f.UV.Length);
             Send(stream, 200, body, "application/octet-stream",
-                 $"X-Width: {rw}\r\nX-Height: {rh}\r\nX-Format: {fmt}\r\nX-YSize: {y.Length}\r\nX-UVSize: {uv.Length}\r\nX-Result: {res}\r\n");
+                 $"X-Width: {f.W}\r\nX-Height: {f.H}\r\nX-Format: {f.Format}\r\nX-YSize: {f.Y.Length}\r\nX-UVSize: {f.UV.Length}\r\n");
         }
 
         static void Send(Stream s, int code, string text) =>
