@@ -9,9 +9,9 @@ owner_discord_id: "000000000000000000"     # Aman's Discord user id (right-click
 
 # People, for the write gateway (gateway/access.py). Each front-end names a person its own way, and
 # all of them must land on the same entry here: the web by Tailscale login, the bot by Discord user
-# id, the MCP by the person's own token (stored as a SHA-256 hash, never the token itself:
-#   python -c "import hashlib,secrets; t=secrets.token_urlsafe(24); print(t); print(hashlib.sha256(t.encode()).hexdigest())"
-# gives the token to hand over and the hash to paste). Everyone may see and control the shared
+# id, the MCP by the person's own token, stored here only as its SHA-256 hash. The person makes the
+# token on their own machine and sends just the hash (mcp/README.md, "Use it from your own Claude"),
+# so the token never leaves them and the admin never holds it. Everyone may see and control the shared
 # areas; `rooms` adds their own HES:RM<x>: room; `owner: true` sees and controls every room.
 # An identity listed nowhere gets the shared areas only. A typo or an unknown key makes the WHOLE
 # file invalid, and then the gateway refuses every write until it's fixed (it says why).
