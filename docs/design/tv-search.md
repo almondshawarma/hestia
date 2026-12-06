@@ -109,7 +109,7 @@ completes the person's log row.
 | S4 | cancel on any other TV command reaching the IOC, from any path | the person wins | T | A4 |
 | S5 | go `FAULT` and close the gate on no heartbeat for T_HBT, or no claim within T_ACK | safe without the gateway | T | A3, R77 |
 | S6 | tag every worker report with its job id; drop mismatches | stale reports can't move a new job | T | A3 |
-| S7 | run the walk and the checks in the gateway's worker, through its key pacing and capture path | screenshots stay logged and limited | I | §0 |
+| S7 | run the walk and the checks in the gateway's worker, through its key pacing and capture path | screenshots stay logged and limited | I | contributor's direction (2026-12-06) |
 | S8 | check after each word or every 5 characters, and before and after submitting; correct at most N_FIX times per chunk | a dropped key costs one chunk at most | T | A5 |
 | S9 | stop without `enter` if the highlight leaves the keyboard or the search screen goes | the only way a key opens a menu | T | A5 |
 | S10 | match only on a certain read; publish it on `SEARCH:RBV` with NO_ALARM if certain, INVALID if not | readback and quality; misreads never confirm | T | A6, R71 |
