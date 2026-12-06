@@ -1,21 +1,32 @@
 #!/usr/bin/env python3
-"""ca2influx, camonitor Hestia PVs into an InfluxDB `hestia` bucket for Grafana.
+"""ca2influx: camonitor Hestia PVs into an InfluxDB `hestia` bucket for Grafana.
 
-The EPICS control plane (Channel Access) is "canonical" and this bridge is morehistoric, so
-Hestia rides an existing InfluxDB + Grafana stack, alongside the IOCs on the Obelisk.
+Channel Access is the live truth; this is the history. Every update becomes a point tagged by area
+and device, with the signal as the field: HES:RMB:FAN1:SPD:RBV -> area=RMB device=FAN1 spd_rbv.
 
-early scaffold: subscribes to a fixed PV list and writes each update as a point tagged by area
-and device. Point it at the PVs `ioc/puck_ioc.py --list-pvs` prints.
+WHICH PVs: discovered from the IOCs (each module's pv_table(), the same source of truth the gateway
+uses), so a new device is archived with no edit here. Archived: readings and readbacks, the
+measurements of the world. Not archived:
+  * setpoints (:VAL) and commands (VOL:STEP): what someone ASKED for is in the gateway's changelog,
+    with who asked; the readback is what happened
+  * constants (:MAX) and display text (MSG)
+  * any PV whose value isn't a number (STAT, DRV, MODE:RBV, the TV's APPS...): checked by type at
+    runtime, so a new text PV can't break the archive. Influx/Grafana are for numbers.
 
 Env: HESTIA_INFLUX_URL, HESTIA_INFLUX_TOKEN, HESTIA_INFLUX_ORG (default helios),
-     HESTIA_INFLUX_BUCKET (default hestia), EPICS_CA_ADDR_LIST (point at the IOC host)
+     HESTIA_INFLUX_BUCKET (default hestia), EPICS_CA_ADDR_LIST (every IOC's host:port), and the IOCs'
+     own catalog settings (HESTIA_PRINTER_AREA, HESTIA_LIGHTS, HESTIA_FANS) so the names match.
 """
 from __future__ import annotations
 
 import os
+import re
+import sys
 import threading
 import time
+from pathlib import Path
 
+from caproto import ChannelType
 from caproto.threading.client import Context
 
 # --- config ------------------------------------------------------------------
@@ -24,32 +35,40 @@ INFLUX_TOKEN = os.environ.get("HESTIA_INFLUX_TOKEN", "")
 INFLUX_ORG = os.environ.get("HESTIA_INFLUX_ORG", "helios")
 INFLUX_BUCKET = os.environ.get("HESTIA_INFLUX_BUCKET", "hestia")
 
-# PVs to archive. TODO: generate from docs/NAMING.md or the IOCs' --list-pvs.
-PVS = [
-    "HES:LR:BME1:TEMP",
-    "HES:LR:BME1:RH",
-    "HES:LR:BME1:PRES",
-    "HES:LR:LUX1:LUX",
-    "HES:LR:MIC1:LVL",
-    "HES:RMB:BME1:TEMP",
-    "HES:RMB:BME1:RH",
-    "HES:RMB:BME1:PRES",
-    "HES:RMB:LUX1:LUX",
-    "HES:RMB:MIC1:LVL",
-    # 3D printer (Centauri CC2) — numeric telemetry only; STRING PVs (STAT/JOB/SPD:RBV) are not
-    # time-series and stay out of Influx (graph the numbers; read state live off Channel Access).
-    "HES:LR:PRINT1:NOZ:RBV",
-    "HES:LR:PRINT1:NOZ:TGT",
-    "HES:LR:PRINT1:BED:RBV",
-    "HES:LR:PRINT1:BED:TGT",
-    "HES:LR:PRINT1:CHAMT",
-    "HES:LR:PRINT1:PROG",
-    "HES:LR:PRINT1:LAYER",
-    "HES:LR:PRINT1:LAYERS",
-    "HES:LR:PRINT1:ETA",
-    "HES:LR:PRINT1:FAN",
-    "HES:LR:PRINT1:ALM",
-]
+# The IOC modules whose pv_table() lists what they serve. A new IOC: add its module here.
+IOC_MODULES = ("puck_ioc", "printer_ioc", "switch_ioc", "tv_ioc", "light_ioc", "fan_ioc")
+IOC_DIR = Path(__file__).resolve().parent.parent / "ioc"
+NOT_ARCHIVED = re.compile(r":(VAL|STEP|MAX|MSG)$")     # setpoints, commands, constants, text
+TEXT_TYPES = {ChannelType.STRING, ChannelType.TIME_STRING, ChannelType.CHAR, ChannelType.TIME_CHAR}
+
+
+def numeric(response) -> float | None:
+    """The update's value as a number, or None for text. By the CA type first, so a STRING PV that
+    happens to read "1" is never archived; then by value, for anything the type didn't settle."""
+    if getattr(response, "data_type", None) in TEXT_TYPES:
+        return None
+    try:
+        return float(response.data[0])
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def archivable(pv: str) -> bool:
+    return pv.startswith("HES:") and not NOT_ARCHIVED.search(pv)
+
+
+def pv_list() -> list[str]:
+    """Every archivable PV the IOCs serve. An IOC module that won't import is reported and skipped
+    (the rest still archive); none at all is an error, not a silent empty archive."""
+    if str(IOC_DIR) not in sys.path:
+        sys.path.insert(0, str(IOC_DIR))
+    names: list[str] = []
+    for mod in IOC_MODULES:
+        try:
+            names += __import__(mod).pv_table()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[ca2influx] could not list PVs from {mod}: {exc!r}", flush=True)
+    return sorted({n for n in names if archivable(n)})
 
 
 def _parse(pv_name: str) -> tuple[str, str, str]:
@@ -83,16 +102,26 @@ def main() -> None:
     influx = InfluxDBClient(url=INFLUX_URL, token=INFLUX_TOKEN, org=INFLUX_ORG)
     write_api = influx.write_api(write_options=SYNCHRONOUS)
 
+    names = pv_list()
+    if not names:
+        raise SystemExit("[ca2influx] no PVs to archive: is ioc/ next to bridge/ in this image?")
     ctx = Context()
     exit_if_search_dies(ctx)
-    pvs = ctx.get_pvs(*PVS)
+    pvs = ctx.get_pvs(*names)
+    text_pvs: set[str] = set()
 
     def make_cb(pv_name: str):
         measurement, area, device = _parse(pv_name)
 
         def cb(sub, response):
+            if pv_name in text_pvs:
+                return
+            value = numeric(response)
+            if value is None:
+                text_pvs.add(pv_name)          # STAT, DRV, MODE:RBV...: not a time series
+                print(f"[ca2influx] {pv_name} isn't numeric; not archived", flush=True)
+                return
             try:
-                value = float(response.data[0])
                 point = (
                     Point("hestia")
                     .tag("area", area)
@@ -116,7 +145,8 @@ def main() -> None:
         keepalive.append((sub, cb))
     main._keepalive = keepalive  # extra strong ref, defensive
 
-    print(f"[ca2influx] archiving {len(pvs)} PVs → {INFLUX_URL} bucket={INFLUX_BUCKET}")
+    print(f"[ca2influx] watching {len(pvs)} PVs (text ones drop out on their first update) "
+          f"-> {INFLUX_URL} bucket={INFLUX_BUCKET}", flush=True)
     try:
         while True:
             time.sleep(3600)
