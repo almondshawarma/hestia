@@ -6,7 +6,9 @@ results: [`docs/design/tv-screenshot.md`](../../docs/design/tv-screenshot.md).
 
 **Status (2026-12-05): works on our TV** (Tizen 10.0). `screen` mode returns the whole screen,
 menus and apps included, in a median 0.13 s over the network. It is 720×540, the capture hardware's
-limit, so it's squashed horizontally from 16:9. Not yet wired into the gateway or the MCP.
+limit, so it's squashed horizontally from 16:9; the gateway stretches it back. Reach it through
+the gateway's `POST /screenshot` or the MCP's `tv_screenshot`, never directly: the gateway holds
+the key, checks who's asking and logs it.
 
 ## The one thing that made it work
 

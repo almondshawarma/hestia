@@ -14,6 +14,11 @@ Values marked **TBD (Qn)** come from the measurement session in §7.
 > Samsung's own Certificate Manager for this TV's DUID; TizenAmbilight's finding), the same build
 > captures the home screen and YouTube's search keyboard in a median 0.13 s. No sandbox bypass is
 > involved. Q4–Q9 are still open. See §7.
+>
+> **Wired, not deployed (2026-12-05):** the gateway's `POST /screenshot` and the MCP's
+> `tv_screenshot` are built and tested against a fake capture service
+> (`gateway/tests/test_screenshot.py`, and `test_remote_mcp.py` for the image over MCP). Turning
+> it on is two env values on the gateway (§5) and Aman's deploy.
 
 This does not touch the TV-search work ([`tv-search.md`](tv-search.md) on its branch): no change to
 `gateway/access.py`, `ioc/drivers/tv/`, or `ioc/tv_ioc.py`. §5 says where the two meet.
@@ -126,9 +131,9 @@ camera in a shared room is their decision, not a code review's.
 | Boundary | Change | Who may change it |
 |---|---|---|
 | TV service (new, our fork, vendored with MIT credit at `tv/tvshot/`) | HTTP `GET /ping`; `GET /screenshot?w&h` (≤ 960×540) with header `X-Hestia-Key`; raw NV12 plus size headers | IOC owners, by PR |
-| Gateway | `POST /screenshot {"tv": "HES:LR:TV1"}` → PNG + `X-Taken-At`; same identity as `/write`; allowed if the person can see `<tv>:NOW`; one changelog row of kind `capture`; its own rate limit (TBD); new module `gateway/screens.py` (fetch, NV12 → PNG); capture URL and key from env | Aman, by PR |
-| `bots/gateway_client.py` | `screenshot(token, tv, via)` | Aman, by PR |
-| MCP | tool `tv_screenshot(tv="HES:LR:TV1")` → an MCP image plus one text line (time taken, app in front). A read, so it needs no `X-Hestia-Allow-Write` | Aman, by PR |
+| Gateway | `POST /screenshot {"tv": "HES:LR:TV1"}` → `image/png` 960×540 + `X-Taken-At`, `X-Hestia-Log-Id`; same identity as `/write`; a named person who can see the TV's area (refused: 403 not in the policy / not your area, 400 malformed, 404 no capture for that TV, 429 over **30 a minute per person**, 503 TV off or service down). One changelog row per attempt, PV `<tv>:SCREEN`, verdict `captured` / `refused` / `error`. `gateway/screens.py` fetches one `screen` frame (5 s timeout) and converts NV12 → PNG with Pillow; nothing cached. Env: `HESTIA_SCREENS="HES:LR:TV1=http://<tv>:18765"`, `HESTIA_SCREEN_KEY` | Aman, by PR |
+| `bots/gateway_client.py` | `screenshot(user, tv, via)` → `(png, {taken_at, id})` or `(None, {error, verdict})` | Aman, by PR |
+| MCP | tool `tv_screenshot(tv="HES:LR:TV1")` → one text line (TV, time taken) and an MCP image. A read, so it needs no `X-Hestia-Allow-Write`. (The app in front isn't in the line yet: that's `NOW`, read with `get_pv`) | Aman, by PR |
 | Web, bot | later | |
 
 **Where this meets the TV search:** only `gateway/gateway.py`. This adds a route; the search changes
@@ -145,10 +150,10 @@ Revisit that once open risk 1 is closed.
 |---|---|---|---|
 | 1 | §7, Q2 | 5/5 recognizable for each of the three screens | session log |
 | 2 | MCP test against the sim; 10 calls on the real TV | image and `taken_at` every time, within T_SHOT | `gateway/tests/`, session log |
-| 3 | capture as a person who can't see the TV; read `/log` as each roommate | refused; one `capture` row per call, under R9 | gateway test |
+| 3 | capture as a person who can't see the TV; read `/log` as each roommate | refused; one `<tv>:SCREEN` row per call, under R9 | `test_screenshot.py`: `test_a_tv_in_someone_elses_room_is_not_yours_to_see`, `test_nobody_unnamed_and_nothing_captured`, `test_a_roommates_capture_shows_in_everyones_log` |
 | 4 | `curl` `/screenshot` without the key, and `/dbg` and `/cap2`, from another LAN machine | 401, 404, 404 | session log |
 | 5 | 20 captures at 1/s while a video plays | no pause or stutter by eye | session log |
-| 6, 7 | sim: TV off, DRM, service down | each reason, no frame | gateway test |
+| 6, 7 | fake service: TV off, wrong key; real TV: DRM | each reason, no frame | `test_tv_off_is_a_logged_503_not_a_hang`, `test_a_wrong_key_is_an_error_not_a_picture`; DRM is Q6 |
 
 ## 7. Measurement session (the gate), and the review gate
 
@@ -177,7 +182,8 @@ build (`tv/tvshot/`), never TVShot as published.
 | Q1 | **Developer Mode exists** (Apps tab, code 12345; digits sent over the WebSocket remote didn't open it, entering them from the user's side did). Host IP set to the Obelisk; `sdb` answered. **The SDK's default certificate is refused** (`Check certificate error: Invalid certificate chain`). A Samsung certificate (Tizen Studio 6.1 Certificate Manager, *Public* privilege, this TV's DUID) installs and starts the package |
 | Q2 | **With Public: no.** `/ping` reports `tizen=10.0`. Every capture fails: `libvideo-capture.so` → `libtzcapturec.so: Operation not permitted`. **With Partner: yes.** Re-signed with a Partner distributor certificate (same author certificate), `screen` (`secvideo_api_capture_screen`) and `ui` (`dc_request_capture_to_file_sync`) both return the home screen and YouTube's search keyboard, focus box included, recognizably; `video` (`secvideo_api_capture_video_main`) returned only 240 rows and isn't used. The key check worked (no key → 401) |
 | Q3 | `screen`: 720×540 (the scaler's limit, 4:3, so it must be stretched to 16:9 for display); median 0.13 s, max 0.46 s over 10 shots at 1/s, end to end from the Obelisk. `ui`: 1.2 s, PNG |
-| Q4–Q9 | **Open:** playback impact, standby, DRM, power cycle, mirroring, Developer Mode off |
+| Q4 | **Partly.** With a video playing: `screen` 10 shots at 1/s, median 0.18 s, max 0.43 s, no errors; `ui` median 1.08 s. Both modes include the video frame. Whether playback stuttered, by eye: not yet reported |
+| Q5–Q9 | **Open:** standby, DRM, power cycle, mirroring, Developer Mode off |
 
 Credit where due: the Partner-certificate finding and the `ui`/`video` struct layouts are
 TizenAmbilight's; the service idea and the `screen` entry point are TVShot's

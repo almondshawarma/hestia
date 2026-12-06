@@ -60,7 +60,7 @@ set `EPICS_CA_ADDR_LIST=127.0.0.1` so the client searches localhost (the IOC bin
 
 **Don't scan the Obelisk's ports or `caput` to the IOCs to find "where to write."** Every command
 to a device goes through the **write gateway** (`gateway/`, read its README): one HTTP API
-(`POST /write`, `GET /pvs`, `GET /log`) that knows who you are, checks what you may touch, spaces
+(`POST /write`, `GET /pvs`, `GET /log`, `POST /screenshot`) that knows who you are, checks what you may touch, spaces
 servo moves so two on one plate's 5 V rail don't brown out the ESP32, waits for the device's
 readback, and logs who did what. A direct Channel Access write skips all of that, and on a real
 plate it can reset the ESP32. Ways in, by what you're building:

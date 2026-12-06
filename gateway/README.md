@@ -35,7 +35,7 @@ themselves and move over next; until they do, "one path" holds for the web only.
 
 ## API
 
-All JSON. Every call but `/health` needs `Authorization: Bearer <front-end secret>`; the user is
+All JSON (but a screenshot's PNG). Every call but `/health` needs `Authorization: Bearer <front-end secret>`; the user is
 named in `X-Hestia-User` (a Tailscale login, a Discord id, or the person's MCP token).
 
 | Call | Answer |
@@ -43,6 +43,7 @@ named in `X-Hestia-User` (a Tailscale login, a Discord id, or the person's MCP t
 | `GET /pvs[?names=a,b]` | `{pvs: {name: {value, units, severity, connected, ts}}, writable: [...], person, owner}` |
 | `GET /whoami` | `{person, owner, rooms, known}` |
 | `POST /write {pv, value}` | `{ok, verdict, pv, value, rbv?, severity?, error, id}` |
+| `POST /screenshot {tv}` | `image/png` (960×540) with `X-Taken-At`, `X-Hestia-Log-Id`; or `{ok: false, verdict, error, id}`. Anyone named who can see the TV's area; 30/min each; logged as `<tv>:SCREEN` ([design](../docs/design/tv-screenshot.md)) |
 | `GET /log[?limit=n]` | `{entries: [{id, ts, person, frontend, pv, value, verdict, reason, rbv, rbv_severity, rbv_ts}]}` |
 | `GET /health` | `{status: operational \| partly \| not, reasons: [...]}` |
 
@@ -60,7 +61,8 @@ Env: `HESTIA_POLICY`, `HESTIA_GW_DB` (SQLite file, default `gateway/gateway.db`)
 `HESTIA_GW_SECRET_{WEB,BOT,MCP}`, `HESTIA_SWITCH_GAP_S` (3.0), `HESTIA_TV_KEY_GAP_S` (1.0, a
 placeholder until the key-timing experiment), `HESTIA_RATE_LIMIT` (20/min),
 `HESTIA_GW_SNAPSHOTS` (default `snapshots/` next to the log; empty turns it off),
-`HESTIA_GW_SNAPSHOT_KEEP` (7).
+`HESTIA_GW_SNAPSHOT_KEEP` (7), `HESTIA_SCREENS` (`HES:LR:TV1=http://<tv>:18765`, comma-separated;
+empty turns screenshots off), `HESTIA_SCREEN_KEY` (the capture service's key; never in git).
 
 **Backups.** Once a UTC day the gateway writes a consistent copy of the log,
 `snapshots/gateway-YYYY-MM-DD.db`, and keeps the newest 7. Back up those copies, not the live

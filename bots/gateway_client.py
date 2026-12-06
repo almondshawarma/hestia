@@ -72,6 +72,34 @@ class GatewayClient:
         """-> {person, owner, rooms, known}"""
         return self._call("GET", "/whoami", user, via=via)[1]
 
+    def screenshot(self, user, tv: str = "HES:LR:TV1", via: str | None = None) -> tuple[bytes | None, dict]:
+        """What the TV shows now: (PNG bytes, {taken_at, id}) or (None, {error, verdict}).
+        Logged under the person's name; never cached."""
+        conn = http.client.HTTPConnection(self.url.hostname or "127.0.0.1", self.url.port or 80,
+                                          timeout=CONNECT_S)
+        try:
+            try:
+                conn.connect()
+            except OSError as exc:
+                raise GatewayDown(str(exc)) from None
+            conn.sock.settimeout(30.0)
+            headers = {"Authorization": f"Bearer {self.secret}", "Content-Type": "application/json"}
+            if user:
+                headers["X-Hestia-User"] = str(user)
+            if via is not None:
+                headers["X-Hestia-Tailscale"] = via
+            conn.request("POST", "/screenshot", body=json.dumps({"tv": tv}), headers=headers)
+            r = conn.getresponse()
+            data = r.read()
+            if r.status == 200 and r.getheader("Content-Type") == "image/png":
+                return data, {"taken_at": float(r.getheader("X-Taken-At") or 0),
+                              "id": r.getheader("X-Hestia-Log-Id")}
+            return None, json.loads(data or b"{}")
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            raise GatewayDown(str(exc)) from None
+        finally:
+            conn.close()
+
     def log(self, user, limit: int = 20) -> list[dict]:
         return self._call("GET", f"/log?limit={int(limit)}", user)[1].get("entries", [])
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hestia MCP: the apartment's PVs as tools for an LLM, acting as ONE person per request.
 
-Tools: list_pvs, describe, get_pv, get_history (from InfluxDB), set_pv. Every read and write goes
+Tools: list_pvs, describe, get_pv, get_history (from InfluxDB), set_pv, tv_screenshot. Every read and write goes
 through the write gateway (gateway/) under the person's own token, so the model sees and controls
 exactly what that person could from the web or Discord: the same policy, pacing, readback and
 changelog. The model proposes; the gateway disposes. Authorization never lives here.
@@ -31,7 +31,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "bots"))
 
-from mcp.server.fastmcp import Context, FastMCP  # noqa: E402
+from mcp.server.fastmcp import Context, FastMCP, Image  # noqa: E402
 from mcp.server.transport_security import TransportSecuritySettings  # noqa: E402
 
 from gateway_client import GatewayClient, GatewayDown  # noqa: E402
@@ -159,6 +159,24 @@ def set_pv(name: str, value: str, ctx: Context) -> dict:
         return GW.write(token, name, v, via=via)
     except GatewayDown:
         return DOWN
+
+
+@mcp.tool(structured_output=False)     # an image, not JSON
+def tv_screenshot(ctx: Context, tv: str = "HES:LR:TV1") -> list | dict:
+    """See what a TV is showing right now (960x540 PNG, menus and apps included). Use it to check
+    that a TV command did what you meant: TV keys report nothing back, so the screen is the only
+    readback for an on-screen keyboard, a menu or a dialog. Every call is a fresh capture, logged
+    under this person's name; protected video (e.g. Netflix) comes back as an error."""
+    token, via, _ = who(ctx)
+    try:
+        png, meta = GW.screenshot(token, tv, via=via)
+    except GatewayDown:
+        return DOWN
+    if png is None:
+        return {"ok": False, "tv": tv, "error": meta.get("error") or "no screenshot"}
+    import time as _t
+    taken = _t.strftime("%H:%M:%S", _t.localtime(meta.get("taken_at") or _t.time()))
+    return [f"{tv} at {taken} (fresh capture, logged)", Image(data=png, format="png")]
 
 
 class Edge:
