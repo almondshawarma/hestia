@@ -150,19 +150,30 @@ sign-off.
   Bring-up finding: at first the fan joined Wi-Fi but was unreachable (the app showed "Wi-Fi
   offline", no answer to ping or 6668, although its own broadcasts said it was activated).
   Setting the IoT SSID's 2.4 GHz channel width from 20/40 MHz to **20 MHz** fixed it at once.
-  Keep that setting. Still open: what DP 22 reads while counting down.
+  Keep that setting. DP 22 reads the hours set (`'6h'`) while the timer runs, not `cancel`, so D9
+  is checkable by readback. **KP405 probed 2026-12-06:** reachable over the legacy local protocol
+  with no TP-Link login.
 - **S2** The brightness sweep: floor (lowest level with no flicker or buzz) and ceiling (where
   brightness stops visibly rising). **TBD (S2).**
-- **S3** 20 writes per device through the gateway, timed (D3).
+- **S3** 20 writes per device through the gateway, timed (D3), with `tools/bringup_writes.py` (the
+  device's real IOC on loopback behind a throwaway gateway; nothing on the Obelisk). **Fan done
+  2026-12-06:** 20/20 confirmed, median 1.16 s, max 1.23 s. The first run found a bug: a write
+  arriving while the IOC set the auto-off timer failed (`Invalid JSON Response`), because a Tuya
+  device serves one LAN connection at a time and the driver let two threads in. Fixed in
+  `TuyaFan` (one lock around every call, one retry on a failed write); the tool now checks that
+  case on every run, and it passed. **Light: TBD, after S2.**
 - **S4** 5 outside changes per device (D4). **TBD (S4):** is the 5 s poll enough, or does the fan need
   its status push?
-- **S5** Fan on remotely, check the timer is set; stop Hestia, use the buttons (D9, D10).
+- **S5** Fan on remotely, check the timer is set; stop Hestia, use the buttons (D9, D10). **First
+  half done 2026-12-06:** a remote on set the fan's own timer, `TMR:RBV` = 6 h, and a remote cancel
+  was refused. Still to do: the buttons and app with Hestia stopped (D10).
 
 **Not in this PR.** The web dashboard has no scene button yet (Discord `/scene` and the MCP's
 `run_scene` do); `deploy/` has no services for the two IOCs or the scheduler (Aman deploys).
 
 **Open risks.** (0) This fan's timer tops out at 6 h, so the safe-state timer is 6 h, not the
-8 h default (the IOC caps it at the fan's `TMR:MAX`). (1) The fan's DP 22 may read back `cancel` while a timer is running, which would make
-D9 unverifiable by readback. (2) The KP405 may need TP-Link credentials on newer firmware (KLAP);
-the driver accepts them from `.env` if so. (3) A scheduled scene in a shared area (the living room)
+8 h default (the IOC caps it at the fan's `TMR:MAX`). (1) ~~The fan's DP 22 may read back `cancel` while a timer is running~~: closed in S1, it reads
+the hours set. Whether it counts down (5h, 4h…) is unchecked and doesn't affect D9. (2) ~~The
+KP405 may need TP-Link credentials~~: closed in S1, it doesn't on its current firmware; the driver
+still accepts them from `.env` if an update changes that. (3) A scheduled scene in a shared area (the living room)
 runs while other people are using it; for now, only the owner writes `scenes.yaml`.

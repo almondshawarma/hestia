@@ -22,11 +22,14 @@ Optional:
 """
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Mapping
 
 from .base import MODES, TIMER_MAX_H, FanDriver, FanState
 
 TIMEOUT_S = 3
+RETRY_S = 0.5
 
 
 class TuyaFan(FanDriver):
@@ -42,6 +45,10 @@ class TuyaFan(FanDriver):
         self.max_speed = int(env.get(f"HESTIA_FAN_SPEEDS_{tag}", "5"))
         self.timer_max_h = min(TIMER_MAX_H, int(env.get(f"HESTIA_FAN_TIMER_MAX_{tag}", "6")))
         self._dev = None
+        # A Tuya device serves one LAN connection at a time: a second caller while one is open gets
+        # "Invalid JSON Response". The IOC calls from more than one thread (its poll, a write, the
+        # auto-off timer right after "on"), so every call to the fan goes through this lock.
+        self._lock = threading.Lock()
 
     def connect(self) -> None:
         import tinytuya
@@ -50,13 +57,15 @@ class TuyaFan(FanDriver):
         dev = tinytuya.Device(self.dev_id, self.host, self.key, version=self.version,
                               connection_timeout=TIMEOUT_S, connection_retry_limit=1)
         dev.set_socketPersistent(False)        # one short connection per call: survives fan reboots
-        st = dev.status()
+        with self._lock:
+            st = dev.status()
         if not isinstance(st, dict) or "dps" not in st:
             raise RuntimeError(f"no status from the fan: {st!r}")
         self._dev = dev
 
     def _dps(self) -> dict:
-        st = self._dev.status() if self._dev else None
+        with self._lock:
+            st = self._dev.status() if self._dev else None
         if not isinstance(st, dict) or "dps" not in st:
             raise RuntimeError(f"no status: {st!r}")
         return st["dps"]
@@ -83,9 +92,15 @@ class TuyaFan(FanDriver):
             extra={"dps": d})
 
     def _set(self, key: str, value) -> None:
-        r = self._dev.set_value(self.DP[key], value)
-        if isinstance(r, dict) and r.get("Error"):
-            raise RuntimeError(r["Error"])
+        """One retry: the fan may still be closing someone else's connection (the Smart Life app's)."""
+        for attempt in (1, 2):
+            with self._lock:
+                r = self._dev.set_value(self.DP[key], value)
+            if not (isinstance(r, dict) and r.get("Error")):
+                return
+            if attempt == 2:
+                raise RuntimeError(r["Error"])
+            time.sleep(RETRY_S)
 
     def set_power(self, on: bool) -> None:
         self._set("power", bool(on))
