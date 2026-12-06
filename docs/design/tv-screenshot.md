@@ -20,7 +20,7 @@ Values marked **TBD (Qn)** come from the measurement session in §7.
 > (`gateway/tests/test_screenshot.py`, and `test_remote_mcp.py` for the image over MCP). Turning
 > it on is two env values on the gateway (§5) and Aman's deploy.
 
-This does not touch the TV-search work ([`tv-search.md`](tv-search.md) on its branch): no change to
+This does not touch the TV-search work ([`tv-search.md`](tv-search.md), which uses this capture path for its checks): no change to
 `gateway/access.py`, `ioc/drivers/tv/`, or `ioc/tv_ioc.py`. §5 says where the two meet.
 
 ## 1. Need and ConOps

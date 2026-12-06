@@ -44,4 +44,16 @@ need our own router; broker is bound loopback-only until then.
 callback reference, a bound interface. Get one wrong and nothing moves, and none of it is the
 physics. That discipline *is* the job." (Great cold-open for the EPICS episode.)
 
+## 2026-12-06 — TV search: the IOC sets the limits, the gateway walks, the screen confirms
+**Set out to:** let anyone type a YouTube search from the web or the MCP, after session 1 showed
+the TV ignores network text and the query has to be walked across YouTube's on-screen keyboard.
+**Happened:** the plan (`docs/design/tv-search.md`) was baselined at phase 0 (PR #8), then revised
+before touching the TV. The gateway's worker types by dead reckoning, homing to a measured corner
+after each word. The TV IOC gates every key, with a key budget and timers so a stuck or looping
+worker can't keep pressing. One screenshot before `enter` and one after confirm the query, read
+offline with Tesseract. The design has 7 PVs instead of 10, and 2 screenshots per search instead
+of ~10. A probe checks whether the TV even reports a person using the physical remote.
+**Tell the camera:** "A key press on a TV returns nothing. So you keep a model of where you think
+you are, and you never press `enter` on the model alone: you look first."
+
 <!-- next entry above this line -->
