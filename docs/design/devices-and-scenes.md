@@ -164,7 +164,9 @@ sign-off.
   arriving while the IOC set the auto-off timer failed (`Invalid JSON Response`), because a Tuya
   device serves one LAN connection at a time and the driver let two threads in. Fixed in
   `TuyaFan` (one lock around every call, one retry on a failed write); the tool now checks that
-  case on every run, and it passed. **Light: TBD, after S2.**
+  case on every run, and it passed. **Light done 2026-12-06:** 20/20 confirmed, median 0.53 s,
+  max 0.56 s. The perceptual curve (`curve.py`, D12) is still the linear placeholder; a measured
+  curve from `HES:RMB:LUX1:LUX` against level is planned for winter break.
 - **S4** 5 outside changes per device (D4). **TBD (S4):** is the 5 s poll enough, or does the fan need
   its status push?
 - **S5** Fan on remotely, check the timer is set; stop Hestia, use the buttons (D9, D10). **First
