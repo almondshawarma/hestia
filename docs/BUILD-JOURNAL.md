@@ -53,7 +53,12 @@ after each word. The TV IOC gates every key, with a key budget and timers so a s
 worker can't keep pressing. One screenshot before `enter` and one after confirm the query, read
 offline with Tesseract. The design has 7 PVs instead of 10, and 2 screenshots per search instead
 of ~10. A probe checks whether the TV even reports a person using the physical remote.
+Aman's review of that revision (PR #12) caught that typing a letter *is* an `enter`, so a dropped
+arrow mid-word could press one off the keyboard with nobody looking. Revision 1.1 makes the planner
+keep a key's margin from edges that lead off the keyboard, has the IOC launch YouTube itself rather
+than walk the home row, and looks three times instead of two.
 **Tell the camera:** "A key press on a TV returns nothing. So you keep a model of where you think
-you are, and you never press `enter` on the model alone: you look first."
+you are, and you never press `enter` on the model alone: you look first. And when every letter is an
+`enter`, you plan paths where being wrong by one key is still safe."
 
 <!-- next entry above this line -->
