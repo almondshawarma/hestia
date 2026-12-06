@@ -5,8 +5,8 @@ changes `gateway/access.py` and the gateway's write path, interfaces every front
 **Addendum to** [`write-gateway.md`](write-gateway.md) and [`tv-screenshot.md`](tv-screenshot.md).
 **Reviewer (gate before hardware and the Obelisk):** Aman.
 **Status:** **new plan, 2026-12-06**, replacing the earlier drafts (they are in this file's git
-history). Drafted by Claude from the contributor's direction. The need and the acceptance check are
-**drafted by Claude, not yet reviewed**. Values marked **TBD (Ln)** come from the layout survey (§8,
+history). Drafted by Claude from the contributor's direction. The need is **drafted by Claude, not yet
+reviewed**; the acceptance check has been reviewed by the contributor. Values marked **TBD (Ln)** come from the layout survey (§8,
 phase 1). Not yet checked against the NASA SE Handbook or the ITER PCDH as a whole; the ITER rules
 used are cited where they're used.
 
@@ -99,7 +99,7 @@ front-end ──POST /write SEARCH:VAL──▶ gateway ──CA put──▶ TV
 | Characters outside the measured keyboard, empty, > 39 bytes | Gateway | Refused with the allowed set, from every front-end |
 | TV off; writes disabled (`HESTIA_TV_CONTROL`) | IOC | Command refused; `STATE` stays `IDLE`, `STAT` says why |
 
-## 2. Acceptance check (drafted by Claude, not yet reviewed)
+## 2. Acceptance check
 
 1. **Layout measured first.** Before any keyboard code: every key of the letters page **and** the
    numbers page (one screenshot each), and every move the grid can't predict (edges, wide keys,
