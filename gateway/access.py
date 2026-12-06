@@ -143,15 +143,23 @@ class People:
         self.people = people
         self._by = {"web": by_tailscale, "bot": by_discord, "mcp": by_token}
 
-    def resolve(self, frontend: str, claim: str | None) -> Person:
+    def resolve(self, frontend: str, claim: str | None, via: str | None = None) -> Person:
         """The person a front-end's identity claim names, or UNKNOWN (R2). The web claims a
         tailscale login, the bot a Discord user id; the MCP passes the person's own token, which
-        is only ever compared as a hash."""
+        is only ever compared as a hash.
+
+        `via` is the remote MCP's second factor (remote-MCP design M1): the Tailscale login that
+        `tailscale serve` reported for the request. When it's given, the token must belong to the
+        person with that login, so a leaked token is useless from anyone else's login, and a
+        person with no `tailscale:` in the policy can't use the MCP remotely at all."""
         claim = (claim or "").strip()
         if not claim:
             return UNKNOWN
         key = token_hash(claim) if frontend == "mcp" else claim
-        return self._by.get(frontend, {}).get(key, UNKNOWN)
+        person = self._by.get(frontend, {}).get(key, UNKNOWN)
+        if frontend == "mcp" and via is not None and self._by["web"].get(via.strip()) is not person:
+            return UNKNOWN
+        return person
 
     @classmethod
     def load(cls, path: str | Path) -> "People":

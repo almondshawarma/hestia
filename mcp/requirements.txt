@@ -1,4 +1,4 @@
 # Hestia MCP: Model Context Protocol server. Reads and writes go through the write gateway over
 # HTTP (bots/gateway_client.py, stdlib); history comes from InfluxDB.
-mcp>=1.0
+mcp>=1.10,<2           # 2.x renamed FastMCP (MCPServer); move over deliberately, not by accident
 influxdb-client>=1.40

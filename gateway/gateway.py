@@ -190,9 +190,9 @@ class Gateway:
                     print(f"[gateway] POLICY INVALID, refusing every write: {exc}", flush=True)
             return self._people
 
-    def person(self, frontend: str, claim: str | None) -> Person:
+    def person(self, frontend: str, claim: str | None, via: str | None = None) -> Person:
         people = self.people()
-        return people.resolve(frontend, claim) if people else UNKNOWN   # bad policy: shared only
+        return people.resolve(frontend, claim, via) if people else UNKNOWN   # bad policy: shared only
 
     # --- Channel Access: one client, polled for reads, used for writes -------------------------
     def start(self) -> "Gateway":
@@ -280,9 +280,10 @@ class Gateway:
                 "person": person.name, "owner": person.owner}
 
     # --- writes (R1, R3, R5-R8, R10, R14) -------------------------------------------------------
-    def write(self, frontend: str, claim: str | None, pv, value) -> tuple[int, dict]:
+    def write(self, frontend: str, claim: str | None, pv, value,
+              via: str | None = None) -> tuple[int, dict]:
         people = self.people()
-        person = people.resolve(frontend, claim) if people else UNKNOWN
+        person = people.resolve(frontend, claim, via) if people else UNKNOWN
 
         def answer(code: int, verdict_: str, reason: str = "", row: int | None = None, **extra):
             ok = verdict_ in ("confirmed", "sent")
@@ -375,6 +376,7 @@ class Gateway:
 
 # --- HTTP --------------------------------------------------------------------------------------
 MAX_BODY = 4096
+VIA = "X-Hestia-Tailscale"     # the remote MCP's second factor: the login `serve` reported (M1)
 
 
 def make_handler(gw: Gateway):
@@ -407,7 +409,7 @@ def make_handler(gw: Gateway):
             fe = self._frontend()
             if fe is None:
                 return self._json({"ok": False, "error": "bad front-end credential"}, 401)
-            person = gw.person(fe, self.headers.get("X-Hestia-User"))
+            person = gw.person(fe, self.headers.get("X-Hestia-User"), self.headers.get(VIA))
             if url.path == "/pvs":
                 only = {n for n in ",".join(q.get("names", [])).split(",") if n} or None
                 return self._json(gw.view(person, only))
@@ -444,11 +446,13 @@ def make_handler(gw: Gateway):
                 return self._json({"ok": False, "verdict": "refused",
                                    "error": "bad front-end credential"}, 401)
             try:
-                code, body = gw.write(fe, self.headers.get("X-Hestia-User"), pv, value)
+                code, body = gw.write(fe, self.headers.get("X-Hestia-User"), pv, value,
+                                      via=self.headers.get(VIA))
             except Exception as exc:  # noqa: BLE001 (report, don't drop the connection)
                 code, body = 500, {"ok": False, "verdict": "error", "error": repr(exc)}
             shown = body.get("rbv", "")
-            print(f"[gateway] {fe} {gw.person(fe, self.headers.get('X-Hestia-User')).name}: "
+            who = gw.person(fe, self.headers.get("X-Hestia-User"), self.headers.get(VIA)).name
+            print(f"[gateway] {fe} {who}: "
                   f"{pv} <- {value!r}: {body.get('verdict')} {shown!r} {body.get('error') or ''}",
                   flush=True)
             return self._json(body, code)

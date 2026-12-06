@@ -31,7 +31,8 @@ class GatewayClient:
         self.secret = secret if secret is not None else \
             os.environ.get(f"HESTIA_GW_SECRET_{frontend.upper()}", "")
 
-    def _call(self, method: str, path: str, user: str | None, body: dict | None = None):
+    def _call(self, method: str, path: str, user: str | None, body: dict | None = None,
+              via: str | None = None):
         conn = http.client.HTTPConnection(self.url.hostname or "127.0.0.1", self.url.port or 80,
                                           timeout=CONNECT_S)
         try:
@@ -43,6 +44,8 @@ class GatewayClient:
             headers = {"Authorization": f"Bearer {self.secret}", "Content-Type": "application/json"}
             if user:
                 headers["X-Hestia-User"] = str(user)
+            if via is not None:                 # remote MCP: the Tailscale login serve reported
+                headers["X-Hestia-Tailscale"] = via
             conn.request(method, path, body=None if body is None else json.dumps(body), headers=headers)
             r = conn.getresponse()
             return r.status, json.loads(r.read() or b"{}")
@@ -51,23 +54,23 @@ class GatewayClient:
         finally:
             conn.close()
 
-    def write(self, user, pv: str, value) -> dict:
+    def write(self, user, pv: str, value, via: str | None = None) -> dict:
         """-> {ok, verdict: confirmed|unconfirmed|sent|refused|error, rbv?, error}"""
-        _, body = self._call("POST", "/write", user, {"pv": pv, "value": value})
+        _, body = self._call("POST", "/write", user, {"pv": pv, "value": value}, via)
         return body
 
-    def pvs(self, user, names: list[str] | None = None) -> dict:
+    def pvs(self, user, names: list[str] | None = None, via: str | None = None) -> dict:
         """-> {pvs: {name: {value, units, severity, connected, ts}}, writable: [...]}, filtered
         to what this person may see. A name they may not see is simply absent."""
         q = f"?names={quote(','.join(names))}" if names else ""
-        code, body = self._call("GET", f"/pvs{q}", user)
+        code, body = self._call("GET", f"/pvs{q}", user, via=via)
         if code != 200:
             raise GatewayDown(body.get("error") or f"HTTP {code}")
         return body
 
-    def whoami(self, user) -> dict:
+    def whoami(self, user, via: str | None = None) -> dict:
         """-> {person, owner, rooms, known}"""
-        return self._call("GET", "/whoami", user)[1]
+        return self._call("GET", "/whoami", user, via=via)[1]
 
     def log(self, user, limit: int = 20) -> list[dict]:
         return self._call("GET", f"/log?limit={int(limit)}", user)[1].get("entries", [])

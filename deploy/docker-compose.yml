@@ -163,6 +163,31 @@ services:
       - ../bots/policy.yaml:/app/policy.yaml:ro
     depends_on: [hestia-gateway]
 
+  # Remote MCP: roommates' own Claude, over the tailnet (homelab design hestia-remote-mcp.md). Every
+  # request needs the person's token AND the Tailscale login `serve` sets, naming the same person.
+  # Host-net and LOOPBACK ONLY; publish with: tailscale serve --bg --https=9098 http://127.0.0.1:8089
+  # (serve, never funnel). Holds no CA client; reads and writes go through the gateway. See mcp/.
+  hestia-mcp:
+    build:
+      context: ..
+      dockerfile: mcp/Dockerfile
+    image: hestia/mcp:latest
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      HESTIA_MCP_BIND: "127.0.0.1"
+      HESTIA_MCP_PORT: "8089"
+      HESTIA_GATEWAY_URL: "http://127.0.0.1:8098"
+      HESTIA_GW_SECRET_MCP: "${HESTIA_GW_SECRET_MCP:-}"
+      # the tailnet name serve forwards for (private, so it lives in .env): obelisk.<tailnet>.ts.net
+      HESTIA_MCP_ALLOWED_HOSTS: "${HESTIA_MCP_ALLOWED_HOSTS:-}"
+      HESTIA_INFLUX_URL: "${HESTIA_INFLUX_URL:-}"
+      HESTIA_INFLUX_TOKEN: "${HESTIA_INFLUX_TOKEN:-}"
+      HESTIA_INFLUX_ORG: "${HESTIA_INFLUX_ORG:-}"
+      HESTIA_INFLUX_BUCKET: "${HESTIA_INFLUX_BUCKET:-}"
+      HESTIA_ROOM_OCCUPANTS: "${HESTIA_ROOM_OCCUPANTS:-}"
+    depends_on: [hestia-gateway]
+
   # Alarm bot — polls PVs, posts threshold breaches to #alerts via the bot token (REST-only, so no
   # gateway clash with hestia-bot). Rules in alarms.yaml (mounted). See alarms/.
   hestia-alarms:

@@ -1,22 +1,29 @@
 #!/usr/bin/env python3
-"""Hestia MCP: the apartment's PVs as tools for an LLM, acting as ONE person.
+"""Hestia MCP: the apartment's PVs as tools for an LLM, acting as ONE person per request.
 
 Tools: list_pvs, describe, get_pv, get_history (from InfluxDB), set_pv. Every read and write goes
-through the write gateway (gateway/) under the person's own token (HESTIA_MCP_TOKEN), so the model
-sees and controls exactly what that person could from the web or Discord: the same policy, pacing,
-readback and changelog. The model proposes; the gateway disposes. Authorization never lives here.
+through the write gateway (gateway/) under the person's own token, so the model sees and controls
+exactly what that person could from the web or Discord: the same policy, pacing, readback and
+changelog. The model proposes; the gateway disposes. Authorization never lives here.
 
-set_pv also needs HESTIA_MCP_ALLOW_WRITE=1. That isn't a second policy: it's the person's own
-on/off for letting an AI act at all (observe-only is the safe first rung of the
-"observe → recommend → supervised act" ladder).
+Two ways to run it:
 
-    HESTIA_MCP_TOKEN=<your token> HESTIA_GW_SECRET_MCP=... HESTIA_GATEWAY_URL=http://127.0.0.1:8098 \
-    python mcp/hestia_mcp.py
+  stdio (one person per process; Aman's, over ssh on the server):
+    HESTIA_MCP_TOKEN=<token> HESTIA_GW_SECRET_MCP=... python mcp/hestia_mcp.py
+    set_pv also needs HESTIA_MCP_ALLOW_WRITE=1.
 
-Requires the `mcp` SDK (see requirements.txt). This process holds no Channel Access client.
+  HTTP (`--http`; roommates' own Claude over the tailnet, behind `tailscale serve`):
+    HESTIA_GW_SECRET_MCP=... python mcp/hestia_mcp.py --http      # 127.0.0.1:8089/mcp
+    Each request carries `Authorization: Bearer <the person's token>`; serve adds their
+    `Tailscale-User-Login`. Both must name the same person (the gateway checks), on every request,
+    or the answer is 401 before any tool runs. set_pv also needs `X-Hestia-Allow-Write: 1`: the
+    person's own switch for letting an AI act at all (observe-only is the safe first rung).
+
+Requires the `mcp` SDK 1.x (see requirements.txt). This process holds no Channel Access client.
 """
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 from pathlib import Path
@@ -24,24 +31,59 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "bots"))
 
-from mcp.server.fastmcp import FastMCP  # noqa: E402
+from mcp.server.fastmcp import Context, FastMCP  # noqa: E402
+from mcp.server.transport_security import TransportSecuritySettings  # noqa: E402
 
 from gateway_client import GatewayClient, GatewayDown  # noqa: E402
 
-mcp = FastMCP("hestia")
+LOOPBACK = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+# The tailnet name serve forwards for, e.g. "obelisk.<tailnet>.ts.net" (kept out of this public
+# file). Requests whose Host isn't loopback or one of these are refused (DNS-rebinding guard).
+EXTRA_HOSTS = [h.strip() for h in os.environ.get("HESTIA_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+
+mcp = FastMCP(
+    "hestia",
+    stateless_http=True,           # no per-session state: identity comes with every request
+    json_response=True,
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=LOOPBACK + [x for h in EXTRA_HOSTS for x in (h, f"{h}:*")],
+        allowed_origins=[f"http://{h}" for h in LOOPBACK],
+    ),
+)
 GW = GatewayClient("mcp")
-ME = os.environ.get("HESTIA_MCP_TOKEN", "")      # whose MCP this is; without it, shared areas only
 DOWN = {"ok": False, "error": "control unavailable: the Hestia gateway is down"}
 
 
+def bearer(value: str | None) -> str:
+    return value[7:].strip() if value and value.startswith("Bearer ") else ""
+
+
+def who(ctx: Context | None) -> tuple[str, str | None, bool]:
+    """(token, serve login, may write) for this call. Over HTTP, from the request's own headers,
+    which the edge has already checked; over stdio, from the environment (one person per process,
+    no serve login, so the gateway checks the token alone)."""
+    request = getattr(ctx.request_context, "request", None) if ctx else None
+    if request is None:
+        return (os.environ.get("HESTIA_MCP_TOKEN", ""), None,
+                os.environ.get("HESTIA_MCP_ALLOW_WRITE") == "1")
+    h = request.headers
+    return (bearer(h.get("authorization")), h.get("tailscale-user-login", ""),
+            h.get("x-hestia-allow-write") == "1")
+
+
 @mcp.tool()
-def list_pvs() -> list[str]:
+def list_pvs(ctx: Context) -> list[str] | dict:
     """List the Hestia process variables this person can see (the control-system namespace)."""
-    return sorted(GW.pvs(ME).get("pvs", {}))
+    token, via, _ = who(ctx)
+    try:
+        return sorted(GW.pvs(token, via=via).get("pvs", {}))
+    except GatewayDown:
+        return DOWN
 
 
 # Who lives in which RM<x> room, so the model can resolve "<name>'s room". Kept out of the (public)
-# source: set e.g. HESTIA_ROOM_OCCUPANTS="A Alex, B Sam" in the MCP client's env.
+# source: set e.g. HESTIA_ROOM_OCCUPANTS="A Alex, B Sam" in the server's env.
 OCCUPANTS = f" ({os.environ['HESTIA_ROOM_OCCUPANTS']})" if os.environ.get("HESTIA_ROOM_OCCUPANTS") else ""
 
 
@@ -59,10 +101,11 @@ def describe() -> str:
 
 
 @mcp.tool()
-def get_pv(name: str) -> dict:
+def get_pv(name: str, ctx: Context) -> dict:
     """Read the live value of one PV."""
+    token, via, _ = who(ctx)
     try:
-        entry = GW.pvs(ME, [name]).get("pvs", {}).get(name)
+        entry = GW.pvs(token, [name], via=via).get("pvs", {}).get(name)
     except GatewayDown:
         return DOWN
     if entry is None:
@@ -71,24 +114,25 @@ def get_pv(name: str) -> dict:
 
 
 @mcp.tool()
-def get_history(name: str, minutes: int = 60) -> list[dict] | dict:
+def get_history(name: str, ctx: Context, minutes: int = 60) -> list[dict] | dict:
     """Recent time-series for a numeric PV, from InfluxDB (via the ca2influx historian)."""
+    token, via, _ = who(ctx)
     try:                                       # history follows the same privacy rule as reads
-        if name not in GW.pvs(ME, [name]).get("pvs", {}):
+        if name not in GW.pvs(token, [name], via=via).get("pvs", {}):
             return {"pv": name, "error": "not a PV you can see"}
     except GatewayDown:
         return DOWN
     from influxdb_client import InfluxDBClient
     parts = name.split(":")
     device, field = parts[2], "_".join(parts[3:]).lower()
-    flux = (f'from(bucket: "{os.environ.get("HESTIA_INFLUX_BUCKET","hestia")}")\n'
+    flux = (f'from(bucket: "{os.environ.get("HESTIA_INFLUX_BUCKET") or "hestia"}")\n'
             f'  |> range(start: -{int(minutes)}m)\n'
             f'  |> filter(fn: (r) => r._measurement == "hestia" and r.area == "{parts[1]}" '
             f'and r.device == "{device}" and r._field == "{field}")\n'
             f'  |> aggregateWindow(every: {max(1,minutes//60)}m, fn: mean, createEmpty: false)')
-    cli = InfluxDBClient(url=os.environ.get("HESTIA_INFLUX_URL", "http://127.0.0.1:8086"),
+    cli = InfluxDBClient(url=os.environ.get("HESTIA_INFLUX_URL") or "http://127.0.0.1:8086",
                          token=os.environ.get("HESTIA_INFLUX_TOKEN", ""),
-                         org=os.environ.get("HESTIA_INFLUX_ORG", "helios"))
+                         org=os.environ.get("HESTIA_INFLUX_ORG") or "helios")
     out = []
     for table in cli.query_api().query(flux):
         for rec in table.records:
@@ -98,22 +142,75 @@ def get_history(name: str, minutes: int = 60) -> list[dict] | dict:
 
 
 @mcp.tool()
-def set_pv(name: str, value: str) -> dict:
+def set_pv(name: str, value: str, ctx: Context) -> dict:
     """Write a setpoint PV as this person. Numbers for on/off (1/0) and VOL:STEP; text for
     APP/SRC/KEY/LCD MSG. The gateway decides whether it's allowed, and the answer says whether
     the device confirmed it."""
-    if os.environ.get("HESTIA_MCP_ALLOW_WRITE") != "1":
-        return {"ok": False, "error": "this person hasn't let the AI act (HESTIA_MCP_ALLOW_WRITE=1)"}
+    token, via, may_write = who(ctx)
+    if not may_write:
+        return {"ok": False, "error": "this person hasn't let the AI act (stdio: "
+                "HESTIA_MCP_ALLOW_WRITE=1; HTTP: the X-Hestia-Allow-Write: 1 header)"}
     v: object = value
     try:
         v = int(value)
     except ValueError:
         pass
     try:
-        return GW.write(ME, name, v)
+        return GW.write(token, name, v, via=via)
     except GatewayDown:
         return DOWN
 
 
+class Edge:
+    """The HTTP door (remote-MCP design M1, M4, M6). Every request needs the person's token AND the
+    Tailscale login `serve` set, naming the same person, checked with the gateway on every request
+    (no cache, so removing a token's hash from the policy locks them out at once). Anything else is
+    401 before the MCP layer sees it. Binding to loopback makes `serve` the only way in, and serve
+    strips any client-sent Tailscale-User-Login, so that header can be trusted here."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":            # lifespan: the session manager's startup
+            return await self.app(scope, receive, send)
+        from anyio import to_thread
+        from starlette.datastructures import Headers
+        from starlette.responses import JSONResponse
+        h = Headers(scope=scope)
+        token, via = bearer(h.get("authorization")), h.get("tailscale-user-login", "")
+        if not (token and via):
+            why = "missing token" if not token else "not through tailscale serve"
+            return await JSONResponse({"error": f"unauthorized: {why}"}, 401)(scope, receive, send)
+        try:
+            me = await to_thread.run_sync(lambda: GW.whoami(token, via=via))
+        except GatewayDown:
+            return await JSONResponse(DOWN, 503)(scope, receive, send)
+        if "known" not in me:                  # the gateway refused US: our own secret is wrong
+            print(f"[mcp] gateway refused the MCP front-end: {me.get('error')}", flush=True)
+            return await JSONResponse({"error": "control unavailable: server misconfigured"}, 503)(
+                scope, receive, send)
+        if me["known"] is not True:
+            print(f"[mcp] 401 for login {via!r}: token doesn't belong to it", flush=True)
+            return await JSONResponse({"error": "unauthorized: this token isn't yours"}, 401)(
+                scope, receive, send)
+        await self.app(scope, receive, send)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Hestia MCP server")
+    ap.add_argument("--http", action="store_true", help="serve Streamable HTTP for remote clients")
+    args = ap.parse_args()
+    if not args.http:
+        mcp.run()
+        return
+    import uvicorn
+    bind, port = os.environ.get("HESTIA_MCP_BIND", "127.0.0.1"), int(os.environ.get("HESTIA_MCP_PORT", "8089"))
+    print(f"[mcp] HTTP on {bind}:{port}/mcp; extra hosts {EXTRA_HOSTS or 'none'}; gateway "
+          f"{GW.url.geturl()}; front-end secret {'set' if GW.secret else 'MISSING (every call 401)'}",
+          flush=True)
+    uvicorn.run(Edge(mcp.streamable_http_app()), host=bind, port=port, log_level="warning")
+
+
 if __name__ == "__main__":
-    mcp.run()
+    main()

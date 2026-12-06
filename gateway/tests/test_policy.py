@@ -3,8 +3,9 @@ front-end asks. Offline gateway: an allowed write ends `error: device offline`, 
 `refused`, so the verdict is visible without any device."""
 import pytest
 
+import access
 from access import People, PolicyError
-from conftest import CLAIMS, as_
+from conftest import CLAIMS, TOKENS, as_
 
 # (person, PV, may write?)  covers owner, each roommate, unknown, shared areas, own room,
 # someone else's room, read-only PVs and the printer.
@@ -71,6 +72,40 @@ def test_claim_kinds_dont_cross(offline):
     assert gw.person("web", "100").name == "unknown"
     assert gw.person("bot", "olive@example").name == "unknown"
     assert gw.person("mcp", "olive@example").name == "unknown"
+
+
+def test_remote_mcp_token_must_match_the_serve_login(offline):
+    """Remote-MCP M1: with `via` (the login serve reported), the token has to be that person's.
+    Without `via` (stdio on the server) the token alone still works."""
+    gw, _ = offline
+    assert gw.person("mcp", TOKENS["rami"], via="rami@example").name == "rami"
+    assert gw.person("mcp", TOKENS["rami"], via="olive@example").name == "unknown"   # someone else's token
+    assert gw.person("mcp", TOKENS["rami"], via="stranger@example").name == "unknown"
+    assert gw.person("mcp", TOKENS["rami"], via="").name == "unknown"
+    assert gw.person("mcp", "wrong-token", via="rami@example").name == "unknown"
+    assert gw.person("mcp", TOKENS["rami"]).name == "rami"                          # stdio path
+    assert gw.person("web", "rami@example", via="olive@example").name == "rami"     # MCP-only rule
+
+
+def test_remote_mcp_needs_a_tailscale_login_in_the_policy(tmp_path):
+    token = "solo-token"
+    p = tmp_path / "policy.yaml"
+    p.write_text(f'people: {{solo: {{rooms: [RMA], mcp_token_sha256: "{access.token_hash(token)}"}}}}',
+                 encoding="utf-8")
+    people = People.load(p)
+    assert people.resolve("mcp", token).name == "solo"
+    assert people.resolve("mcp", token, via="solo@example").name == "unknown"
+
+
+def test_remote_mcp_binding_through_http(offline):
+    """The same rule over the wire: X-Hestia-Tailscale on an MCP call."""
+    _, port = offline
+    from conftest import SECRETS
+    from gateway_client import GatewayClient
+    gw = GatewayClient("mcp", url=f"http://127.0.0.1:{port}", secret=SECRETS["mcp"])
+    assert gw.whoami(TOKENS["rami"], via="rami@example")["person"] == "rami"
+    assert gw.whoami(TOKENS["rami"], via="olive@example")["known"] is False
+    assert gw.write(TOKENS["rami"], "HES:RMA:SW:LIGHT:VAL", 1, via="olive@example")["verdict"] == "refused"
 
 
 @pytest.mark.parametrize("text,msg", [

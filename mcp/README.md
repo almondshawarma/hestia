@@ -10,38 +10,65 @@ Exposes the apartment's control system to an LLM as MCP tools, so Claude (or any
 
 The model **proposes**; a deterministic gate **disposes**, and the gate isn't in this file. Every
 read and write goes through the **write gateway** (`gateway/`) as **one person**, named by that
-person's own token (`HESTIA_MCP_TOKEN`; the gateway stores only its hash, in `bots/policy.yaml`
-`people:`). So an AI acting for someone sees and controls exactly what they could from the web or
-Discord: the same rooms, the same pacing, the same readback check, and every command in the same
-changelog under their name.
+person's own token (the gateway stores only its hash, in `bots/policy.yaml` `people:`). So an AI
+acting for someone sees and controls exactly what they could from the web or Discord: the same
+rooms, the same pacing, the same readback check, and every command in the same changelog under
+their name.
 
-`set_pv` also needs `HESTIA_MCP_ALLOW_WRITE=1`: the person's own switch for letting an AI act at
-all. Default is **observe-only**: read live values and history, and suggest. `get_history` follows
-the same privacy rule as live reads.
+`set_pv` also needs the person's own opt-in to let an AI act at all. Default is
+**observe-only**: read live values and history, and suggest. `get_history` follows the same privacy
+rule as live reads.
 
-## Run + connect (stdio)
+## Use it from your own Claude (roommates)
 
+The server runs on the house server; your Claude reaches it over the tailnet, through the same
+Tailscale share as the dashboard. Every request needs **two things that name the same person**:
+your token, and your Tailscale login (which `tailscale serve` adds; you don't). A token alone, or
+from someone else's login, gets 401.
+
+1. **Make your token on your own machine.** Only its hash leaves it:
+   ```
+   python -c "import secrets,hashlib;t=secrets.token_urlsafe(32);print('token (keep):',t);print('hash (send):',hashlib.sha256(t.encode()).hexdigest())"
+   ```
+   Send the **hash** to the house admin; they add it to the policy as your `mcp_token_sha256`.
+   Your Tailscale login must be in the policy too (it is, if the dashboard knows you).
+2. **Add the server to Claude Code** (the admin gives you the address):
+   ```
+   claude mcp add --scope user --transport http hestia https://<server>.<tailnet>.ts.net:9098/mcp --header "Authorization: Bearer <your token>"
+   ```
+   To let Claude act, not just look, add `--header "X-Hestia-Allow-Write: 1"`. You can remove it
+   any time; writes are still checked, paced and logged by the gateway either way.
+3. Ask Claude "what can you see in Hestia?". It should list the shared areas and your room.
+
+Claude Code connects from your machine, so it can reach a tailnet-only address. Claude's desktop
+and web apps are understood to connect remote servers from Anthropic's side, which can't, so use
+Claude Code. To stop, remove the server (`claude mcp remove hestia`) or ask the admin to delete your
+hash; the next request is refused.
+
+## Run it
+
+**HTTP, for everyone (`--http`; the compose service `hestia-mcp`).** Binds `127.0.0.1:8089`.
+Publish it with `tailscale serve --bg --https=9098 http://127.0.0.1:8089` (serve, **never
+funnel**), and set `HESTIA_MCP_ALLOWED_HOSTS` to the server's tailnet name so the Host check
+accepts it. Serve strips any `Tailscale-User-Login` a client sends and sets the real one, and the
+loopback bind makes serve the only way in, which is why that header can be trusted.
+
+**stdio, for the server's owner over ssh.** One person per process, named by `HESTIA_MCP_TOKEN`;
+writes need `HESTIA_MCP_ALLOW_WRITE=1`. A wrapper on the server reads the secrets there, so the
+client runs `ssh <server> <wrapper>`:
 ```
 pip install -r mcp/requirements.txt
-```
-```json
-{
-  "hestia": {
-    "command": "python",
-    "args": ["/path/to/hestia/mcp/hestia_mcp.py"],
-    "env": {
-      "HESTIA_GATEWAY_URL": "http://127.0.0.1:8098",
-      "HESTIA_GW_SECRET_MCP": "…", "HESTIA_MCP_TOKEN": "<your own token>",
-      "HESTIA_INFLUX_URL": "http://127.0.0.1:8086",
-      "HESTIA_INFLUX_TOKEN": "…", "HESTIA_INFLUX_ORG": "helios", "HESTIA_INFLUX_BUCKET": "hestia"
-    }
-  }
-}
+HESTIA_GW_SECRET_MCP=… HESTIA_MCP_TOKEN=… python mcp/hestia_mcp.py
 ```
 
-The gateway listens on the Obelisk's loopback only, so the MCP runs **on the Obelisk** (or behind
-a transport that does). Running it on a laptop that can't reach the gateway gives "control
-unavailable" for everything.
+Env: `HESTIA_GATEWAY_URL` (`http://127.0.0.1:8098`), `HESTIA_GW_SECRET_MCP`,
+`HESTIA_MCP_BIND`/`HESTIA_MCP_PORT` (HTTP), `HESTIA_MCP_ALLOWED_HOSTS`, `HESTIA_INFLUX_URL`/
+`_TOKEN`/`_ORG`/`_BUCKET`, optional `HESTIA_ROOM_OCCUPANTS` (who lives where, kept out of the
+source).
+
+Tests: `python -m pytest gateway/tests/test_remote_mcp.py` (a real gateway and the real server,
+driven by the MCP SDK's client).
 
 ## Later
+- Move to MCP SDK 2.x (`FastMCP` became `MCPServer`); pinned `<2` until then.
 - A `suggest` tool that returns candidate automations with rationale (read-only), before any `set_pv`.
