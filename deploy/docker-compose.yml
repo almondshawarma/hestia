@@ -88,7 +88,7 @@ services:
     network_mode: host              # Wake-on-LAN broadcast + Channel Access need host networking
     env_file: [./.env]              # HESTIA_TV_MAC (+ optional HESTIA_TV_HOST); no cloud creds
     environment:
-      HESTIA_TV_HOST: "192.168.8.55"       # reserve this lease on the router
+      HESTIA_TV_HOST: "192.168.8.147"      # reserved on the router for the TV's MAC (its own lease)
       HESTIA_TV_TOKEN_FILE: "/data/.tv_token"
     volumes:
       - hestia_tv_token:/data         # persist the on-TV pairing tokens (.tv_token, .tv_ipc_token)
