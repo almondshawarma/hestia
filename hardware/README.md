@@ -4,7 +4,7 @@ PCBs (KiCad is already the open standard; publish the project + Gerbers + BOM di
 
 | Board             | Purpose                                                        | Status |
 |-------------------|----------------------------------------------------------------|--------|
-| `puck-carrier/`   | ESP32 dev board on headers + footprints for BME280/SCD40/LD2410/VEML7700/mic | TODO |
+| `puck-carrier/`   | ESP32 dev board on headers + sockets for SHT45/SCD4x/LD2410C/VEML7700/I²S mic/SEN66, Qwiic + 1-Wire for plug-ins. Design: [`docs/design/puck-carrier.md`](../docs/design/puck-carrier.md) | design drafted, not yet reviewed |
 | `driver-board/`   | TMC2209 + terminals for the curtain/blind steppers             | TODO |
 
 ## When to spin a board

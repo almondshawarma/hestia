@@ -17,7 +17,7 @@ meaningfully edit it. For every part, commit:
 | Part                        | Source                         | Status |
 |-----------------------------|--------------------------------|--------|
 | `switch-flipper/`           | `toggle_flipper.scad`          | super rough, caliper-tune before printing |
-| `puck-case/`                | TODO : vent + thermal-isolate BME280 from the ESP32 | TODO |
+| `puck-case/`                | TODO : vent + thermal-isolate the T/RH sensor from the ESP32; requirements in [`docs/design/puck-carrier.md`](../docs/design/puck-carrier.md) §10 | TODO |
 
 ## Switch flipper
 Renter-safe, mounts on the existing faceplate screws, one servo per gang, servo horn throws
