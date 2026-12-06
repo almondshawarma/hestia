@@ -7,7 +7,8 @@ The DP map is the OmniBreeze DC2313R's (Costco tower fan), as tuya-local documen
     1  bool    power               5  bool    oscillation
     2  str     mode '0'..'3'       13 bool    key beep        (not exposed)
     3  int     speed 1..4 or 1..5  15 bool    display light   (not exposed)
-    21 int     temperature, deg F  22 str     timer 'cancel' | '1h'..'12h'
+    21 int     temperature, deg F  22 str     timer 'cancel' | '1h'..'6h' on the 5M-F (Tuya's own
+                                               model of this fan, 2026-12-06); other units may go to 12h
 
 Another Tuya fan with other DPs is a subclass that overrides DP / MODE_CODES.
 
@@ -17,6 +18,7 @@ Secrets, per device, in env (never git; fetch once with `python -m tinytuya wiza
 Optional:
     HESTIA_TUYA_VERSION_<TAG> protocol version, default 3.4
     HESTIA_FAN_SPEEDS_<TAG>   4 or 5, default 5 (4-speed units exist; S1 checks which)
+    HESTIA_FAN_TIMER_MAX_<TAG> the fan's longest timer in hours, default 6 (the 5M-F's)
 """
 from __future__ import annotations
 
@@ -38,6 +40,7 @@ class TuyaFan(FanDriver):
         self.key = env.get(f"HESTIA_TUYA_KEY_{tag}", "")
         self.version = float(env.get(f"HESTIA_TUYA_VERSION_{tag}", "3.4"))
         self.max_speed = int(env.get(f"HESTIA_FAN_SPEEDS_{tag}", "5"))
+        self.timer_max_h = min(TIMER_MAX_H, int(env.get(f"HESTIA_FAN_TIMER_MAX_{tag}", "6")))
         self._dev = None
 
     def connect(self) -> None:
@@ -100,7 +103,7 @@ class TuyaFan(FanDriver):
 
     def set_timer(self, hours: int) -> None:
         hours = int(hours)
-        self._set("timer", "cancel" if hours <= 0 else f"{min(TIMER_MAX_H, hours)}h")
+        self._set("timer", "cancel" if hours <= 0 else f"{min(self.timer_max_h, hours)}h")
 
     def describe(self) -> str:
         return f"tuya {self.version:g} {self.max_speed}-speed"

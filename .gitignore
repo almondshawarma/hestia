@@ -81,3 +81,9 @@ visualization/
 
 # Scenes and schedules show people's routines (docs/design/devices-and-scenes.md)
 scenes/scenes.yaml
+
+# tinytuya wizard output: API key/secret and every device's local key (never commit)
+tinytuya.json
+devices.json
+tuya-raw.json
+snapshot.json

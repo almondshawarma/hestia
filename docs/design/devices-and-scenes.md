@@ -23,7 +23,7 @@ on the TV") or do anything at a set time.
 | Device | PVs | Protocol | Notes |
 |---|---|---|---|
 | Globe lights, 25 × G40 LED, 120 V AC, sold as dimmable (Brightown GYPC-O50LAU) on a **Kasa KP405** | `HES:RMB:GLOBE1:*` | Kasa local (python-kasa) | KP405: 150 W LED max, leading-edge (TRIAC) phase cut. The string is a few watts. |
-| **OmniBreeze DC2313R** tower fan, Smart Life revision | `HES:RMB:FAN1:*` | Tuya local 3.4 (tinytuya), local key fetched once | DPs from tuya-local: 1 power, 2 mode `'0'..'3'` (normal, nature, sleep, smart), 3 speed 1–4 or 1–5, 5 oscillation, 21 temperature °F, 22 timer `cancel`/`1h`…`12h` |
+| **OmniBreeze DC2313R** tower fan, Smart Life revision | `HES:RMB:FAN1:*` | Tuya local (tinytuya), local key fetched once | Tuya's own model of this unit (product "Tower Fan-5M-F", fetched 2026-12-06): 1 power, 3 speed **1–5**, 5 oscillation, 13 beep, 15 display, 21 temperature °F (32–99), 22 timer **`cancel`, `1h`…`6h`**. **No DP 2 (mode)** in that model, but this unit reports it locally (`'0'` = normal, checked in S1), as tuya-local maps it |
 
 **Normal.** Room B's occupant says "bedtime" from a phone, Discord or Claude: the globes go to 20 %, the fan to
 speed 2 with oscillation on, and each front-end shows which steps the devices confirmed. At 23:30 on
@@ -144,8 +144,13 @@ sign-off.
 
 **Bring-up session (S1–S5), on the Mango LAN, after review:**
 - **S1** Reserve both devices' IPs on the router. Fetch the fan's local key (`python -m tinytuya
-  wizard`, one-time Tuya IoT login) into `.env`. `--probe` each device; record the fan's speed max
-  (4 or 5) and what DP 22 reports while counting down.
+  wizard`, one-time Tuya IoT login) into `.env`. `--probe` each device. **Fan done 2026-12-06:**
+  key fetched, the model confirmed (5-speed, timer 1–6 h), and a read-only status through
+  `TuyaFan` over protocol 3.4 returned every DP the driver maps, **DP 2 (mode) included**.
+  Bring-up finding: at first the fan joined Wi-Fi but was unreachable (the app showed "Wi-Fi
+  offline", no answer to ping or 6668, although its own broadcasts said it was activated).
+  Setting the IoT SSID's 2.4 GHz channel width from 20/40 MHz to **20 MHz** fixed it at once.
+  Keep that setting. Still open: what DP 22 reads while counting down.
 - **S2** The brightness sweep: floor (lowest level with no flicker or buzz) and ceiling (where
   brightness stops visibly rising). **TBD (S2).**
 - **S3** 20 writes per device through the gateway, timed (D3).
@@ -156,7 +161,8 @@ sign-off.
 **Not in this PR.** The web dashboard has no scene button yet (Discord `/scene` and the MCP's
 `run_scene` do); `deploy/` has no services for the two IOCs or the scheduler (Aman deploys).
 
-**Open risks.** (1) The fan's DP 22 may read back `cancel` while a timer is running, which would make
+**Open risks.** (0) This fan's timer tops out at 6 h, so the safe-state timer is 6 h, not the
+8 h default (the IOC caps it at the fan's `TMR:MAX`). (1) The fan's DP 22 may read back `cancel` while a timer is running, which would make
 D9 unverifiable by readback. (2) The KP405 may need TP-Link credentials on newer firmware (KLAP);
 the driver accepts them from `.env` if so. (3) A scheduled scene in a shared area (the living room)
 runs while other people are using it; for now, only the owner writes `scenes.yaml`.

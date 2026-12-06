@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .base import MODES, TIMER_MAX_H, FanDriver, FanState
+from .base import MODES, FanDriver, FanState
 
 
 class SimFan(FanDriver):
     name = "sim"
     max_speed = 5
+    timer_max_h = 6            # like the OmniBreeze 5M-F: cancel, 1h..6h
 
     def __init__(self, host: str = "", env: Mapping[str, str] | None = None, tag: str = ""):
         super().__init__(host, env or {}, tag)
@@ -35,4 +36,4 @@ class SimFan(FanDriver):
         self.s.mode = mode
 
     def set_timer(self, hours: int) -> None:
-        self.s.timer_h = max(0, min(TIMER_MAX_H, int(hours)))
+        self.s.timer_h = max(0, min(self.timer_max_h, int(hours)))

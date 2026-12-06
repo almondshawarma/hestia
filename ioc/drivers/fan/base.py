@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 MODES = ("normal", "natural", "sleep", "auto")
-TIMER_MAX_H = 12
+TIMER_MAX_H = 12          # the most any fan's timer may be asked for (the gateway's ceiling)
 
 
 @dataclass
@@ -32,6 +32,7 @@ class FanDriver(ABC):
 
     name = "abstract"
     max_speed = 5
+    timer_max_h = TIMER_MAX_H   # this fan's own longest timer; the IOC never asks for more
 
     def __init__(self, host: str, env: Mapping[str, str], tag: str = ""):
         self.host, self.env, self.tag = host, env, tag
@@ -57,7 +58,7 @@ class FanDriver(ABC):
 
     @abstractmethod
     def set_timer(self, hours: int) -> None:
-        """The fan's OWN off timer, 1..TIMER_MAX_H hours (0 = cancel; the IOC never sends 0)."""
+        """The fan's OWN off timer, 1..timer_max_h hours (0 = cancel; the IOC never sends 0)."""
 
     def describe(self) -> str:
         return self.name

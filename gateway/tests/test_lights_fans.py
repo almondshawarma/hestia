@@ -63,7 +63,8 @@ def test_fan_controls_confirmed_within_2s(live):
 
 @pytest.mark.devices
 def test_remote_on_starts_the_fans_own_timer(live):
-    """D9: after a remote "on" with no timer running, the fan's own timer is set."""
+    """D9: after a remote "on" with no timer running, the fan's own timer is set: the 8 h default,
+    capped at this fan's longest timer (6 h on the 5M-F, which the sim mirrors)."""
     gw, port = live
     olive = as_(port, "olive")
     assert olive.write(f"{FAN}:PWR:VAL", 0)[1]["verdict"] == "confirmed"    # off clears it (sim)
@@ -74,5 +75,5 @@ def test_remote_on_starts_the_fans_own_timer(live):
         if tmr:
             break
         time.sleep(0.1)
-    assert tmr == 8, tmr
+    assert tmr == 6, tmr
     olive.write(f"{FAN}:PWR:VAL", 0)
