@@ -13,7 +13,7 @@ Values marked **TBD (Qn)** come from the measurement session in §7.
 > `libtzcapturec.so: Operation not permitted`. Signed with a **Partner** certificate (issued by
 > Samsung's own Certificate Manager for this TV's DUID; TizenAmbilight's finding), the same build
 > captures the home screen and YouTube's search keyboard in a median 0.13 s. No sandbox bypass is
-> involved. Q4–Q9 are still open. See §7.
+> involved. Playback isn't affected (Q4). Q5–Q9 are still open. See §7.
 >
 > **Wired, not deployed (2026-12-05):** the gateway's `POST /screenshot` and the MCP's
 > `tv_screenshot` are built and tested against a fake capture service
@@ -182,7 +182,7 @@ build (`tv/tvshot/`), never TVShot as published.
 | Q1 | **Developer Mode exists** (Apps tab, code 12345; digits sent over the WebSocket remote didn't open it, entering them from the user's side did). Host IP set to the Obelisk; `sdb` answered. **The SDK's default certificate is refused** (`Check certificate error: Invalid certificate chain`). A Samsung certificate (Tizen Studio 6.1 Certificate Manager, *Public* privilege, this TV's DUID) installs and starts the package |
 | Q2 | **With Public: no.** `/ping` reports `tizen=10.0`. Every capture fails: `libvideo-capture.so` → `libtzcapturec.so: Operation not permitted`. **With Partner: yes.** Re-signed with a Partner distributor certificate (same author certificate), `screen` (`secvideo_api_capture_screen`) and `ui` (`dc_request_capture_to_file_sync`) both return the home screen and YouTube's search keyboard, focus box included, recognizably; `video` (`secvideo_api_capture_video_main`) returned only 240 rows and isn't used. The key check worked (no key → 401) |
 | Q3 | `screen`: 720×540 (the scaler's limit, 4:3, so it must be stretched to 16:9 for display); median 0.13 s, max 0.46 s over 10 shots at 1/s, end to end from the Obelisk. `ui`: 1.2 s, PNG |
-| Q4 | **Partly.** With a video playing: `screen` 10 shots at 1/s, median 0.18 s, max 0.43 s, no errors; `ui` median 1.08 s. Both modes include the video frame. Whether playback stuttered, by eye: not yet reported |
+| Q4 | **No effect seen.** With a video playing: `screen` 10 shots at 1/s, median 0.18 s, max 0.43 s, no errors; `ui` median 1.08 s. Both modes include the video frame. No stutter by eye (Aman, at the TV) |
 | Q5–Q9 | **Open:** standby, DRM, power cycle, mirroring, Developer Mode off |
 
 Credit where due: the Partner-certificate finding and the `ui`/`video` struct layouts are

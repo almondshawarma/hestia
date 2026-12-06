@@ -119,6 +119,10 @@ services:
       HESTIA_GW_SECRET_WEB: "${HESTIA_GW_SECRET_WEB:-}"
       HESTIA_GW_SECRET_BOT: "${HESTIA_GW_SECRET_BOT:-}"
       HESTIA_GW_SECRET_MCP: "${HESTIA_GW_SECRET_MCP:-}"
+      # TV screenshots (docs/design/tv-screenshot.md): where each TV's capture service is, and its
+      # key. Both from deploy/.env; unset = POST /screenshot answers 404 for every TV.
+      HESTIA_SCREENS: "${HESTIA_SCREENS:-}"
+      HESTIA_SCREEN_KEY: "${HESTIA_SCREEN_KEY:-}"
       # The PV list is imported from the IOC modules, so the printer's area must match its IOC's.
       HESTIA_PRINTER_AREA: "LR"
     volumes:
