@@ -74,7 +74,9 @@ plate it can reset the ESP32. Ways in, by what you're building:
   is added to `gateway/access.py` on purpose (by PR).
 
 The gateway's tests run the sim IOCs on test-only ports and never touch the house:
-`python -m pytest gateway -m "not devices"` (seconds) / `-m devices` (about a minute).
+`python -m pytest gateway -m "not devices"` (~1.5 min) / `-m devices` (about a minute). Install
+`mcp/requirements.txt` first: without the MCP SDK the remote-MCP tests hang and fail instead of
+skipping (the repo's `mcp/` folder fools `importorskip`; see `gateway/README.md` → Tests).
 
 ## How we decide things (the graded approach)
 

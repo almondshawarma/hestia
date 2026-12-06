@@ -71,10 +71,17 @@ half-done. The alarm bot posts to Discord if the gateway stops being operational
 ## Tests
 
 ```
-pip install pytest
-python -m pytest gateway -m "not devices"     # policy, privacy, auth, fail-closed, health: seconds
+pip install -r gateway/requirements.txt -r mcp/requirements.txt pytest
+python -m pytest gateway -m "not devices"     # policy, privacy, auth, fail-closed, health, remote MCP: ~1.5 min
 python -m pytest gateway -m devices           # starts the sim IOCs on test ports: about a minute
 ```
+
+**Install the MCP SDK first** (`mcp/requirements.txt`). `test_remote_mcp.py` is meant to skip
+without it, but it doesn't: run from the repo root, Python imports this repo's own `mcp/` folder as
+an empty namespace package, so `pytest.importorskip("mcp")` passes. Every test in that file then
+waits about two minutes for an MCP server that crashed on import, and fails. With the SDK installed,
+the whole fast suite runs in about 80 s (measured on Windows, Python 3.12); most of that is the
+remote-MCP tests starting a server.
 
 The device tests run the sim IOCs on CA ports 5164/5176/5177 and override `EPICS_CA_ADDR_LIST`,
 so they never touch the real house.
