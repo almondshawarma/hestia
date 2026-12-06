@@ -182,3 +182,30 @@ def test_stdio_still_acts_as_the_tokens_owner(remote):
     names, write = anyio.run(go)
     assert any(n.startswith("HES:RMA:") for n in names)          # resolved to rami by token alone
     assert "HESTIA_MCP_ALLOW_WRITE" in write["error"]            # stdio opt-in is still the env
+
+
+# --- tv_screenshot: an image the client can show, under the person's name, no opt-in needed ----
+def test_tv_screenshot_comes_back_as_an_image(remote):
+    import anyio
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+    pytest.importorskip("PIL")
+    from test_screenshot import KEY, FakeTV
+    gw, url = remote
+    tv = FakeTV()
+    gw.screens, gw.screen_key = {"HES:LR:TV1": tv.url}, KEY
+
+    async def go():
+        async with streamablehttp_client(url, headers=headers(TOKENS["rami"], "rami@example")) as (r, w, _):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                return await s.call_tool("tv_screenshot", {})
+    try:
+        res = anyio.run(go)
+    finally:
+        tv.close()
+    kinds = [c.type for c in res.content]
+    assert kinds == ["text", "image"] and res.content[1].mimeType == "image/png"
+    assert "HES:LR:TV1" in res.content[0].text
+    row = gw.log.entries(gw.person("web", "olive@example"), 1)[0]
+    assert (row["person"], row["frontend"], row["verdict"]) == ("rami", "mcp", "captured")

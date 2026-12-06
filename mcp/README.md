@@ -4,7 +4,8 @@ Exposes the apartment's control system to an LLM as MCP tools, so Claude (or any
 *understand* and *operate* Hestia: the apartment-scale version of the self-driving-lab pattern
 (observe → recommend → supervised act).
 
-**Tools:** `list_pvs`, `describe`, `get_pv`, `get_history` (InfluxDB), `set_pv`.
+**Tools:** `list_pvs`, `describe`, `get_pv`, `get_history` (InfluxDB), `set_pv`, `tv_screenshot`
+(what the living-room TV shows now, as an image; a read, logged under your name).
 
 ## Safety model (the important part)
 
