@@ -34,6 +34,7 @@ from access import Person, coerce, visible, writable_kind
 
 MAX_STEPS = 20
 MAX_WAIT_S = 30.0
+MAX_TOTAL_WAIT_S = 60.0     # a scene must answer before a front-end gives up on it (90 s)
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 DONE = ("confirmed", "sent")        # a step that did what it could: sent = no readback exists
 
@@ -114,6 +115,8 @@ def parse(cfg, catalog: set[str] | None = None) -> dict[str, Scene]:
             steps.append(Step(pv=pv, value=st["value"]))
         if not any(s.pv for s in steps):
             raise SceneError(f"{where}: no writes")
+        if sum(s.wait for s in steps) > MAX_TOTAL_WAIT_S:
+            raise SceneError(f"{where}: waits add up to more than {MAX_TOTAL_WAIT_S:g} s")
         title = spec.get("title") or ""
         book[name] = Scene(name, str(title), tuple(steps))
     return book

@@ -85,6 +85,12 @@ def parse(cfg) -> list[Schedule]:
     return out
 
 
+def key(s: Schedule, day: date) -> tuple:
+    """What `done` remembers: the schedule's content, not its place in the file, so editing the
+    file (reordering, adding one) never makes a run that already happened look new."""
+    return (s.scene, s.at, s.person, day)
+
+
 def due(schedules: list[Schedule], now: datetime, done: set) -> list[tuple[int, date, float]]:
     """Every (schedule index, date, seconds late) whose time has come and that hasn't been handled.
     Looks at yesterday too, so a 23:59 run isn't lost to a tick just after midnight."""
@@ -92,7 +98,7 @@ def due(schedules: list[Schedule], now: datetime, done: set) -> list[tuple[int, 
     for i, s in enumerate(schedules):
         for day in (now.date() - timedelta(days=1), now.date()):
             target = datetime.combine(day, s.at, tzinfo=now.tzinfo)
-            if day.weekday() in s.days and target <= now and (i, day) not in done:
+            if day.weekday() in s.days and target <= now and key(s, day) not in done:
                 out.append((i, day, (now - target).total_seconds()))
     return out
 
@@ -131,14 +137,15 @@ def main() -> None:
             m = path.stat().st_mtime_ns if path.is_file() else None
             if m != mtime:
                 mtime = m
-                schedules, done = load(path), set()
+                schedules = load(path)     # `done` is kept: an edit must not re-run today's scenes
                 print(f"[sched] {len(schedules)} schedule(s): "
                       f"{'; '.join(s.label() for s in schedules) or 'none'}", flush=True)
         except Exception as exc:  # noqa: BLE001 (a bad edit: keep the last good schedules)
             print(f"[sched] schedules file invalid, keeping the last good ones: {exc}", flush=True)
         now = now_local()
+        done = {k for k in done if k[-1] >= now.date() - timedelta(days=2)}   # only what due() checks
         for i, day, late in due(schedules, now, done):
-            done.add((i, day))
+            done.add(key(schedules[i], day))
             s = schedules[i]
             if late > GRACE_S:
                 if now - timedelta(seconds=late) > started - LOG_SKIPS_WITHIN:

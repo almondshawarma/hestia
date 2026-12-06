@@ -62,6 +62,8 @@ def test_example_file_is_valid():
     ("scenes: {m: {steps: [{pv: HES:LR:SW:LIGHT:VAL, value: 7}]}}", "bad value"),
     ("scenes: {m: {steps: [{wait: 99}]}}", "wait is seconds"),
     ("scenes: {m: {steps: [{wait: 1}]}}", "no writes"),
+    ("scenes: {m: {steps: [{pv: HES:LR:SW:LIGHT:VAL, value: 1}, {wait: 30}, {wait: 30}, {wait: 1}]}}",
+     "waits add up"),
     ("scenes: {m: {step: []}}", "expected {title?, steps}"),
     ("scene: {}", "unknown top-level"),
 ])
@@ -165,14 +167,24 @@ def test_runs_once_on_time():
     assert scheduler.due([WEEKNIGHT], at(None, 12, 7, 23, 29, 50), done) == []   # a Monday, early
     got = scheduler.due([WEEKNIGHT], at(None, 12, 7, 23, 30, 10), done)
     assert [(i, d, round(late)) for i, d, late in got] == [(0, date(2026, 12, 7), 10)]
-    done.add((0, date(2026, 12, 7)))
+    done.add(scheduler.key(WEEKNIGHT, date(2026, 12, 7)))
     assert scheduler.due([WEEKNIGHT], at(None, 12, 7, 23, 31), done) == []
+
+
+def test_editing_the_file_never_reruns_a_scene():
+    """Bedtime ran at 23:30; at 23:32 the file is edited and a new schedule goes in first. Bedtime
+    must not run again (it's inside the grace window); the new one, also just due, must."""
+    done = {scheduler.key(WEEKNIGHT, date(2026, 12, 7))}
+    lamp = scheduler.Schedule("lamp-off", datetime(2026, 1, 1, 23, 31).time(), frozenset(range(7)), "olive")
+    got = scheduler.due([lamp, WEEKNIGHT], at(None, 12, 7, 23, 32), done)
+    would_run = [(i, d) for i, d, late in got if late <= scheduler.GRACE_S]   # yesterday's is skipped
+    assert would_run == [(0, date(2026, 12, 7))]
 
 
 def test_not_on_other_days():
     """Saturday 23:31: nothing due for Saturday. (Friday's run shows up a day late only if it
     never ran, and the loop then skips it as late.)"""
-    got = scheduler.due([WEEKNIGHT], at(None, 12, 5, 23, 31), {(0, date(2026, 12, 4))})
+    got = scheduler.due([WEEKNIGHT], at(None, 12, 5, 23, 31), {scheduler.key(WEEKNIGHT, date(2026, 12, 4))})
     assert got == []
 
 
