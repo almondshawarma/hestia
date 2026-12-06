@@ -3,195 +3,250 @@
 **Tier 2:** it writes to a device in a shared room, adds to the PV namespace, and changes
 `gateway/access.py`, an interface every front-end builds against. **Addendum to**
 [`write-gateway.md`](write-gateway.md); it adds one kind of write and changes the gateway only where
-§6 says. It is the "send text directly" check that design's key-gap experiment asked for first.
+§7 says. It answers the question that design's key-gap experiment raised: can the TV take text
+directly? On YouTube it can't (§9), so this is the keyboard walk that experiment anticipated.
 **Reviewer (gate before hardware and the Obelisk):** Aman.
-**Status:** need, acceptance check and §3–§7 **drafted by Claude 2026-12-05, not yet reviewed** (by
-the contributor, then Aman). Values marked **TBD (Qn)** come from the measurement session in §8.
-Not yet checked against the NASA SE Handbook or the ITER PCDH (do that before review, as
-`write-gateway.md` §9 did).
+**Status:** drafted by Claude 2026-12-05, revised the same day after the first measurement session
+(§9) moved the decision from typing text to walking YouTube's keyboard. Need, acceptance check and
+§3–§8 **not yet reviewed** (by the contributor, then Aman). Digits are out of v1 (contributor's
+decision). Values marked **TBD (Mn)** come from the second session (§9). Not yet checked against the
+NASA SE Handbook or the ITER PCDH (do that before review, as `write-gateway.md` §9 did).
 
-> **Session result, 2026-12-05: the decision in §4 is reopened.** On the real TV, YouTube's search
-> keyboard opened but ignored WebSocket text (`send_text`), and the TV sent no keyboard event.
-> YouTube most likely draws its own keyboard. Option A as written can't work in YouTube. §1–§3 (the
-> need, the off-normal behaviour, S2–S9) still stand for whichever option replaces it; S1's
-> keyboard-event trigger does not. See §8.
+**Related:** [`tv-screenshot.md`](tv-screenshot.md) (its own branch and review). A screenshot is the
+readback this design lacks. v1 doesn't depend on it; v2 would (§4).
 
 ## 1. Need and ConOps
 
 **Need (draft).** Anyone who may use the living-room TV can start a YouTube search by typing the
-query into a front-end (web, MCP; Discord later), without spelling it out letter by letter on the
-TV's on-screen keyboard, and the text can never end up anywhere but YouTube's search box.
+query into a front-end (web, MCP; Discord later), without steering the TV's on-screen keyboard
+themselves, and the keys pressed for them never leave YouTube's search screen.
 
-**Today.** The web remote has a keypad (`KEY:VAL`). Searching means opening YouTube, walking to the
-search box, then pressing arrows and OK once per letter on the on-screen keyboard. At the gateway's
-1 s key gap that is minutes per query, and two people on the remote at once garble it.
+**Today.** The web remote has a keypad (`KEY:VAL`). Searching means opening YouTube, walking to
+Search, then one press per keyboard step and one per letter, by hand. Two people on the remote at
+once garble it.
 
 **Normal.** A roommate types "lofi hip hop" in the web's search box → the gateway checks it (one
-write, one log row) → `HES:LR:TV1:SEARCH:VAL` → the TV IOC launches YouTube if it isn't in front,
-opens the search box, waits until the TV says its keyboard is open, types the query in one go,
-submits → `SEARCH:STAT` goes `waiting` → `typed` → `done` → the gateway answers `confirmed`.
+write, one log row) → `HES:LR:TV1:SEARCH:VAL` → the TV IOC:
+1. brings YouTube to the front if it isn't (as `APP:VAL` does) and checks `APP:RBV`;
+2. opens Search (**TBD, M1**) and waits **T_OPEN (TBD, M2)**;
+3. homes the highlight toward the keyboard's walls (§5) and presses CLEAR;
+4. for each character, walks the planned shortest path and presses `enter`, re-homing before each
+   word;
+5. presses SEARCH.
+
+`SEARCH:STAT` goes `opening` → `typing 5/12` → `submitted`. The gateway answers `sent`: in v1
+nothing on the TV reports what was typed.
 
 **Off-normal.**
 | Situation | What should happen |
 |---|---|
-| The search box doesn't open in time (slow launch, YouTube's layout changed) | Query dropped after **T_HOLD (TBD, Q5)**, `STAT = expired`; never typed later |
-| Someone switches app or input, or closes the keyboard, while a query is held | Query dropped, `STAT = cancelled`; nothing typed |
-| Someone presses a remote key during the sequence | The person at the remote wins: sequence cancelled, `STAT = cancelled` |
-| A second search arrives while one is held | The newer replaces the older (the older reports `cancelled`) |
-| Bad input (empty, > 39 bytes, control characters) | Refused by the gateway with a reason, from every front-end |
-| TV off or unreachable | Refused fast: `STAT = error`, "TV offline" |
-| Writes disabled (`HESTIA_TV_CONTROL` unset) or the WebSocket isn't paired | `STAT = refused` with the reason; `CAPS` doesn't list `search` |
+| YouTube doesn't come to the front, or leaves it mid-search | Stop; nothing more is pressed; `STAT = error` with the reason |
+| Someone presses a remote key, changes app/input or power mid-search | The person at the remote wins: stop at once, `STAT = cancelled` |
+| A second search arrives mid-search | The running one stops (`cancelled`); the new one starts again from CLEAR |
+| A character not on the first keyboard page (digits, symbols, accents) | Refused by the gateway with the allowed set, from every front-end |
+| Empty or > 39 bytes | Refused by the gateway with a reason |
+| The TV drops a key | v1 can't see it: the query may come out wrong. Homing before each word limits the damage to that word (§5, §6) |
+| YouTube's layout changed | v1 can't see it: wrong searches until the layout table is updated (open risk 2) |
+| TV off or unreachable; writes disabled (`HESTIA_TV_CONTROL`) | `STAT = error` / `refused` with the reason; nothing pressed |
 
 ## 2. Acceptance check (draft)
 
-1. **It works.** From the web, against the real TV starting on its home screen, a query of 1–39
-   bytes ends with YouTube showing results for exactly that query, within **T_TOTAL (TBD, Q5)**,
-   in 10 of 10 runs.
-2. **Never the wrong place.** With YouTube not in front, or the keyboard closed, a held query is
-   never typed: after T_HOLD it reports `expired` (sim test, plus 3 real-TV runs of the stale case).
-3. **The person at the remote wins.** A `KEY:VAL`, `APP:VAL`, `SRC:VAL` or `PWR:VAL` write during a
-   search cancels it within 1 s, and the IOC sends no further keys or text (sim test).
-4. **One write.** A search is one gateway write: one log row, one count against R14 (gateway test).
-5. **Values.** Empty, 40-byte and control-character queries are refused with a reason, through the
-   web, the bot and the MCP (gateway test table).
-6. **Honest status.** `SEARCH:STAT` and the gateway's verdict follow §3 S7 in every off-normal row
-   above (sim tests); the real TV reaches `done`/`confirmed` on the happy path.
-7. **Sim parity.** `tv_ioc.py --sim` serves the same PVs, models the keyboard's open delay, and the
-   web control works against it.
+1. **It works.** From the web, against the real TV starting on its home screen, a query from the
+   allowed set (1–39 bytes) ends with YouTube showing results for exactly that query, within
+   **T_TOTAL (TBD, M7)**, in 10 of 10 runs.
+2. **Paths stay on the keyboard.** For every ordered pair of allowed characters, the planned path
+   uses only measured moves and passes through no exit cell (unit test over the layout table).
+3. **One dropped key can't reach the sidebar.** In the sim, with one dropped key injected at every
+   possible position of a test query, the highlight never reaches the sidebar. It may reach the
+   suggestion column (a wrong search, not a settings change) (sim test).
+4. **The person at the remote wins.** A `KEY:VAL`, `APP:VAL`, `SRC:VAL` or `PWR:VAL` write during a
+   search stops it within one key gap; no further key is pressed (sim test).
+5. **One write.** A search is one gateway write: one log row, one count against R14 (gateway test).
+6. **Values.** Digits, `?`, accents, control characters, empty and 40-byte queries are refused with
+   a reason naming the allowed set; upper case is accepted and lower-cased. Checked through the web,
+   the bot and the MCP (gateway test table).
+7. **Honest status.** The gateway answers `sent`, never `confirmed`, in v1; `SEARCH:STAT` follows
+   §3 S7 for every off-normal row (sim tests).
+8. **Sim parity.** `tv_ioc.py --sim` serves the same PVs and models the keyboard: highlight
+   position, walls, exit cells and a configurable key-drop rate.
 
 ## 3. Requirements
 
 | ID | The TV search shall… | Rationale | Ver. | Source |
 |---|---|---|---|---|
-| S1 | type a query only while YouTube is in front (`APP:RBV`, exact readback) **and** the TV reports its keyboard open, both checked immediately before typing (fallback if Q3 finds no keyboard event: a measured wait, with S1's app check kept) | held text must never land in a sign-in, settings or other app's field | T | A2 |
-| S2 | drop a query not typed within T_HOLD and report `expired`; never type it later | stale text is the main way it lands in the wrong place | T | A2 |
-| S3 | hold at most one query per TV; a newer one replaces it | the latest request is what the person wants | T | §1 |
-| S4 | cancel a running search when any other TV write arrives | interleaved keys mis-navigate; the person at the remote wins | T | A3 |
-| S5 | accept 1–39 bytes of UTF-8 with no control characters, checked in the gateway by kind; further character limits from Q7 | a CA string holds 39 bytes; the check must be the same for every front-end (R3) | T | A5 |
-| S6 | be one gateway write per search; the IOC spaces its own key presses ≥ `TV_KEY_GAP_S` | R14 counts actuations people asked for; the TV must not drop keys | T, I | A4 |
-| S7 | report progress on `SEARCH:STAT` (`idle`, `waiting`, `typed`, `done`, `expired`, `cancelled`, `refused`, `error`); the gateway answers `confirmed` only on `done`, which needs evidence from the TV (keyboard opened, then closed after submit: **TBD, Q3/Q6**), else `unconfirmed` at its timeout | gateway R7: never success from the command alone | T | A6 |
-| S8 | obey the IOC's existing write gate and serve the same PVs under `--sim` | no new way to grab the TV; development without hardware | T | A7 |
-| S9 | keep the driver contract brand-neutral: drivers that can't type say `Unsupported`, and `CAPS` shows it | another brand must not need IOC changes | I | §6 |
+| S1 | press keys only while YouTube is in front (`APP:RBV`, exact readback), checked after opening Search and again before each word; otherwise stop | keys must never land in another app or the TV's menus | T | A1, §1 |
+| S2 | accept only characters on the keyboard's first page: `a–z`, space, `-`, `'`; upper case lower-cased; anything else refused in the gateway by kind | page switches add state and failure modes; digits are v2 | T | A6 |
+| S3 | run at most one search per TV; a newer one stops the running one and starts again from CLEAR | the latest request is what the person wants | T | §1 |
+| S4 | stop a running search within one key gap when any other TV write arrives | interleaved keys mis-navigate; the person at the remote wins | T | A4 |
+| S5 | accept 1–39 bytes, checked in the gateway by kind, the same for every front-end | a CA string holds 39 bytes; one check for all (gateway R3) | T | A6 |
+| S6 | be one gateway write per search; the IOC spaces its own presses ≥ `TV_KEY_GAP_S` | R14 counts what people asked for; the TV must not drop keys | T, I | A5 |
+| S7 | report progress on `SEARCH:STAT` (`idle`, `opening`, `typing k/n`, `submitted`, `cancelled`, `refused`, `error`, with the reason); the gateway answers `sent`, never `confirmed`, until a readback from the TV exists | gateway R7: never success from the command alone | T | A7 |
+| S8 | obey the IOC's existing write gate, and serve the same PVs under `--sim` | no new way to grab the TV; development without hardware | T | A8 |
+| S9 | keep the keyboard out of the vendor driver: the layout and path planning are YouTube data used by the IOC, needing only the driver's existing remote keys (`Cap.KEYS`) | YouTube's keyboard isn't Samsung's; any TV with keys gets search | I | §7 |
+| S10 | plan paths through measured moves only, never through an exit cell (suggestions, search bar, sidebar) | an `enter` off the keyboard runs a wrong search or opens a menu | T | A2 |
+| S11 | home toward measured walls before the first character and before each word; homing never presses `enter` | bounds a dropped key's damage to one word, and keeps it off the sidebar | T | A3 |
+| S12 | clear the box with CLEAR before typing and submit with SEARCH | no leftover text from a previous search | T | A1 |
 
 ## 4. Alternatives
 
-Weights, fixed before scoring: **reliable without anyone at the TV** 30 % · **text never lands in
-the wrong place** 25 % · **fits the existing contracts** (brand-neutral driver, one gateway write,
-readback) 20 % · **effort** 15 % · **speed** 10 %. Scores 1–5.
+**Gate first** (the lesson of the first draft): an option is scored only if it is shown to work on
+the real TV, or plausibly can be. Then the weights, fixed before scoring: **reliable without anyone
+at the TV** 30 % · **keys and text never land in the wrong place** 25 % · **fits the existing
+contracts** (brand-neutral driver, one gateway write, readback) 20 % · **effort** 15 % · **speed**
+10 %.
 
-| Option | Reliable | Right place | Contracts | Effort | Speed | **Weighted** |
-|---|---|---|---|---|---|---|
-| **A. Task-level `SEARCH:VAL`**: the IOC runs the sequence; text goes in one WebSocket `send_text`, gated on S1 | 4 | 4 | 4 | 3 | 4 | **3.85** |
-| B. Low-level `TEXT:VAL`; the front-end sends the key sequence (`KEY:VAL`) and the text as separate gateway writes | 3 | 2 | 2 | 4 | 3 | 2.70 |
-| C. YouTube deep link through `APP:VAL`'s DIAL payload, no typing | 1 | 5 | 4 | 5 | 5 | 3.60 |
-| D. Walk the on-screen keyboard with `KEY:VAL` (the shortest-path idea in `write-gateway.md`) | 3 | 3 | 3 | 2 | 1 | 2.65 |
+| Option | Gate (2026-12-05) |
+|---|---|
+| A. Type the query in one WebSocket `send_text` (the first draft's choice) | **Fails:** YouTube's keyboard ignored it (§9) |
+| B. `TEXT:VAL` plus front-end key sequences | **Fails:** relies on the same `send_text` |
+| C. A YouTube deep link carrying the search | **Fails for now:** no documented search parameter; only video ids (`v=<id>`) are known |
+| **D. Walk YouTube's own keyboard with remote keys** | **Passes:** `up`, `enter` and `home` work inside YouTube on this TV |
+| E. YouTube's own phone-to-TV link | **Fails for now:** unofficial, no stable spec |
 
-- **B** spreads one search over 5+ gateway writes, each counted against R14 and paced separately.
-  Another person's key can land in the middle, and every front-end has to know Samsung's and
-  YouTube's key sequence, which breaks the brand-neutral contract.
-- **C** would be best if it existed: no typing, so nothing can land in the wrong field. But the only
-  YouTube launch payload the driver knows is a video id (`v=<id>`); no search parameter is known,
-  hence reliability 1.
-- **D** costs one key press per keyboard step at `TV_KEY_GAP_S`: tens of seconds per query, and it
-  depends on the keyboard's layout.
+**Decision (draft): D**, the only option through the gate, so no weighted score is needed. The first
+draft's scores for A–D are in this file's git history. **What would change it:** C replaces D the
+day a documented YouTube search parameter passes a DIAL test, because it needs no keys at all.
 
-**Decision (draft): A. Reopened 2026-12-05:** the session showed A's premise is false in YouTube
-(§8), and B relies on the same `send_text`. **Lesson for the re-score:** "works on the real TV" has
-to be a pass/fail **gate** before weighting, not a weighted criterion. Here a non-working option (C
-scored reliability 1) still out-scored working ones. Candidates that pass or might pass the gate:
+**Within D, open-loop or closed-loop** (proposed, **decision for the contributor and Aman**):
+- **v1 open-loop:** plan, press, trust the plan. S10/S11 bound the damage of a dropped key. No new
+  dependencies.
+- **v2 closed-loop:** after each word (or each key), read the screen through
+  [`tv-screenshot.md`](tv-screenshot.md)'s capture: check the search box and the highlight, re-plan
+  on a mismatch, and let the gateway answer `confirmed`. It depends on that design passing its own
+  gate, and it adds a capture of a shared screen per search (its privacy rules apply).
 
-- **D**, walking YouTube's own keyboard with `KEY:VAL`. It uses keys the TV demonstrably accepts.
-  The cost is speed (presses × `TV_KEY_GAP_S`), which `write-gateway.md`'s key-gap experiment
-  measures, plus dependence on YouTube's keyboard layout.
-- **C**, a search deep link. Only if a documented YouTube launch parameter for search turns up; a
-  cheap DIAL test once one does.
-- **E (new)**, YouTube's own phone-to-TV link (how the phone app types on the TV). Unofficial and
-  undocumented. Listed for completeness, not recommended without a stable spec.
+## 5. Keyboard model
 
-**Sensitivity (as drafted, before the session):** C overtakes A as soon as a working search deep
-link exists at all (reliability ≥ 2 → 3.90). B overtakes A only if effort carries about 60 % of the
-weight.
+**Layout (unverified).** From an illustration of YouTube's TV app, not a capture of this TV. Every
+cell is **TBD (M3)** until a screenshot of the real keyboard matches it.
 
-## 5. Hazards and failure modes
+```
+col:    0      1      2      3      4      5      6      7
+row 0   A      B      C      D      E      F      G      ⌫
+row 1   H      I      J      K      L      M      N      &123   (to the digits page: v2)
+row 2   O      P      Q      R      S      T      U      ·      (empty?)
+row 3   V      W      X      Y      Z      -      '      ·      (empty?)
+row 4   [ SPACE ]     [ CLEAR ]     [ SEARCH ]                  (wide keys, ~2 columns each)
+left of col 0: suggestion chips, then the sidebar · above row 0: the search bar and mic
+```
+
+**Representation: a grid you can read, turned into moves you can trust.**
+1. **Grid:** rows of labels, with wide keys marked by the columns they span. It reads like the
+   screen, and a YouTube layout change is a reviewable diff.
+2. **Derived moves:** left/right go to the next cell in the row; up/down go to the same column; a
+   wide key covers every column it spans.
+3. **Exceptions,** each marked *measured* or *assumed*:
+   - where `up` from a wide key lands (**M4**);
+   - what `right` does into column 7's empty cells;
+   - edges: left → suggestions, up → search bar (exits); right and down → walls? (**M5**).
+
+   The planner uses measured moves only (S10).
+4. **Exit cells:** suggestions, search bar, sidebar. Never on a planned path.
+5. **Planner:** breadth-first search over the moves (about 33 cells, so it's instant). It handles wide
+   keys and gaps that row/column arithmetic gets wrong.
+
+**Homing (S11).** The left and top edges lead off the keyboard, so homing goes the other way. If
+`right` and `down` are walls (**M5**), pressing them more times than the grid is wide puts the
+highlight on **SEARCH** (bottom-right) from anywhere on the keyboard. That's a known position to
+count from, and homing never presses `enter`. If they aren't walls, homing as designed doesn't
+exist, and v1 must rely on a slower, measured `TV_KEY_GAP_S` (open risk 3).
+
+**Cost.** About 3.5 moves between two letters on a 7 × 4 grid, plus `enter`: **~4.5 presses per
+character**, plus homing and space trips. "lofi hip hop" comes to roughly 55–60 presses:
+
+| `TV_KEY_GAP_S` | 1.0 s (placeholder) | 0.5 s | 0.2 s |
+|---|---|---|---|
+| ~60 presses | ~1 min | ~30 s | ~12 s |
+
+The key gap decides usability, so this feature is the reason to run `write-gateway.md`'s key-gap
+experiment (**M7**).
+
+## 6. Hazards and failure modes
 
 **Top-down.**
-- **People:** **privacy.** A query appears on the shared screen. It goes into the changelog, which
-  everyone can read for a shared area (gateway R9). It also goes into the watch history of whichever
-  YouTube account is signed in on the TV, which may belong to someone else. No physical hazard.
-- **Equipment:** raw vendor keys can open the service menu. Typed text could change a setting if it
-  lands in a settings or sign-in field.
+- **People:** **privacy.** The query appears on the shared screen and in the changelog, which
+  everyone can read for a shared area (gateway R9). It also lands in the history of whichever
+  YouTube account is signed in on the TV. No physical hazard.
+- **Equipment:** raw vendor keys can open the service menu; a key off the keyboard can open
+  YouTube's Settings (sidebar).
 - **Data:** none beyond the changelog.
 
-**Safe state:** nothing typed; the TV stays where it is; `STAT` says why.
+**Safe state:** stop pressing; the TV stays where it is; `STAT` says why.
 
 | Part | Failure mode | Effect | Cause | Detection | Sev. | Mitigation |
 |---|---|---|---|---|---|---|
-| Held query | typed into the wrong field | text in settings, sign-in, another app | box closed or app changed while held | S1 check just before typing | Med | S1, S2 |
-| Key sequence | lands on the wrong item | search never opens, or a menu opens | a YouTube app update moved the search box | keyboard never reports open → `expired` | Low–Med | S2; the sequence lives in one place in the driver; re-run the real-TV check after YouTube updates |
-| Concurrent use | keys interleave | mis-navigation | someone on the remote mid-search | — | Low | S4 |
-| Driver | sends a raw vendor code | service menu | a code built from user input | inspection | Med | the driver sends only fixed navigation keys; user input only ever goes into `send_text` |
-| WebSocket | pairing lost | search unavailable | token file deleted, TV reset | `CAPS` lacks `search`; `STAT = refused` | Low | re-pair (needs someone at the TV); `STAT` says so |
-| Input | control characters or oversize | odd input in a text field | a crafted value, e.g. from the MCP | gateway check | Low | S5 |
+| Key path | a key is dropped | wrong letters for the rest of the word; a later `left` can step into the suggestions | TV busy, key gap too short | none in v1 (v2: screenshot) | Low–Med | S11 homing per word; measured `TV_KEY_GAP_S`; one drop reaches at most the suggestions (A3) |
+| Key path | two drops in one word | the highlight can reach the sidebar; an `enter` opens a menu | as above | none in v1 | Med | homing per word; a slower gap if drops are measured; v2 readback |
+| Layout | YouTube update moves keys or Search | wrong or failed searches | app update | none in v1 | Low–Med | layout is one reviewed table; re-check with a screenshot after updates (open risk 2) |
+| Concurrent use | keys interleave | mis-navigation | someone on the remote mid-search | the other write itself | Low | S4 |
+| Driver | a raw vendor code sent | service menu | a code built from user input | inspection | Med | user text never becomes a key name: the planner emits only generic keys (`up`, `enter`, …) |
+| Input | out-of-set or oversize text | refused | a crafted value, e.g. from the MCP | gateway check | Low | S2, S5 |
 | Changelog | roommates read each other's queries | privacy | R9's shared-area rule | — | Med | **decision for Aman** (open risk 1) |
 
-## 6. Interfaces
+## 7. Interfaces
 
 | Boundary | Change | Who may change it |
 |---|---|---|
 | PV namespace | `HES:<A>:TV<n>:SEARCH:VAL` (STRING ≤ 39 bytes, write), `SEARCH:STAT` (STRING, read); new `SEARCH` row in `docs/NAMING.md` | Aman, by PR |
-| Driver contract (`ioc/drivers/tv/base.py`) | new `Cap.SEARCH`; small primitives: open the search box in an app, report whether the keyboard is open (or "can't tell"), send text, submit. The **IOC** owns the hold, timeout, cancellation and `STAT`, as it already owns readback | IOC owners, by PR |
-| Samsung driver | WebSocket remote (port 8002, own pairing token): `samsungtvws` `send_text`/`end_text`, events `ms.remote.imeStart`/`imeEnd`; YouTube key sequence **TBD (Q4)** | IOC owners, by PR |
-| Gateway | `access.py`: `SEARCH:VAL` in `TV_WRITABLE` and `_STRING_SIGS`, the S5 check in `coerce`; `gateway.py`: `readback_for` waits for `SEARCH:STAT = done`; README rules | Aman, by PR |
-| Web | `index.html` `renderControl`: a search box for `SEARCH:VAL` showing `SEARCH:STAT` | Aman, by PR |
+| TV IOC (`ioc/tv_ioc.py`) | the two PVs; a sequencer that owns the steps, homing, cancellation and `STAT` (as it already owns readback); `CAPS` lists `search` when the driver has `keys` and YouTube is launchable | IOC owners, by PR |
+| YouTube keyboard (new module under `ioc/`) | the layout table, derived moves, exceptions, exits and the planner. App data, not vendor code (S9) | IOC owners, by PR |
+| Driver contract (`ioc/drivers/tv/base.py`) | **no change:** uses `send_key` with generic keys | — |
+| Sim driver | models the keyboard: highlight, walls, exits, drop rate | IOC owners, by PR |
+| Gateway | `access.py`: `SEARCH:VAL` in `TV_WRITABLE` and `_STRING_SIGS`, the S2/S5 check in `coerce`; `gateway.py`: `readback_for` returns none for `SEARCH:VAL` (verdict `sent`); README rules | Aman, by PR |
+| Web | `index.html` `renderControl`: a search box for `SEARCH:VAL`, showing `SEARCH:STAT` | Aman, by PR |
 | MCP / bot | MCP gets it through `set_pv` with no change; a bot alias is later | Aman, by PR |
+| Screenshot capture (v2 only) | per [`tv-screenshot.md`](tv-screenshot.md) | per that design |
 
-## 7. Verification
+## 8. Verification
 
 | Req. | Step | Expected | Evidence |
 |---|---|---|---|
-| S1, S2 | sim: hold a query with YouTube not in front; with the keyboard closed | never typed; `expired` at T_HOLD | new sim test (the IOC has no tests yet; proposed `ioc/tests/`) |
-| S1, S2 | real TV: open the box, close it, then search | `cancelled` or `expired`; nothing typed | session log, T5.3 |
-| S3, S4 | sim: second query while holding; `KEY:VAL` mid-sequence | older `cancelled`; no keys after the cancel | sim test |
-| S5 | empty, 40-byte, `\n`, `\x1b` through web, bot, MCP | refused with a reason | `gateway/tests/test_policy.py` |
-| S6 | one search; inspect the log and the IOC's key times | one row; key gaps ≥ `TV_KEY_GAP_S` | `test_devices.py`; IOC log |
-| S7 | each off-normal row in §1, sim | `STAT` path and verdict as in S7 | `test_devices.py` |
+| S10 | plan every ordered pair of allowed characters | measured moves only; no exit cells | unit test (the IOC has no tests yet; proposed `ioc/tests/`) |
+| S11, A3 | sim: one dropped key at every position of a test query | never on the sidebar | sim test |
+| S1 | sim: YouTube leaves the front mid-search | stop; `error`; no further keys | sim test |
+| S3, S4 | sim: second search mid-run; `KEY:VAL` mid-run | old `cancelled`; no keys after the stop, within one gap | sim test |
+| S2, S5 | digits, `?`, `é`, `\n`, empty, 40 bytes; `LOFI` | refused with the allowed set; `LOFI` accepted as `lofi` | `gateway/tests/test_policy.py` |
+| S6 | one search; the log and the IOC's key times | one row; gaps ≥ `TV_KEY_GAP_S` | `test_devices.py`; IOC log |
+| S7 | each off-normal row in §1, sim | `STAT` path as in S7; verdict `sent` | `test_devices.py` |
 | S8 | `--sim`, writes disabled | same PVs; `refused` with the reason | sim test |
-| A1 | real TV, 10 runs from the home screen | 10/10 results for the exact query within T_TOTAL | session log |
+| S12, A1 | real TV, 10 runs from the home screen | 10/10 results for the exact query within T_TOTAL | session log (screenshots once available) |
 
-## 8. Measurement session (before review)
+## 9. Measurement sessions
 
-The real TV answers what the sim can't (Q1–Q8 in the local test plan): does the TV accept text over
-the WebSocket (Q1); what happens to text sent with no keyboard open (Q2); whether it reports the
-keyboard opening and closing (Q3); YouTube's key sequence (Q4); timings for T_HOLD and T_TOTAL (Q5);
-whether `end_text` submits (Q6); which characters survive (Q7); whether any readback moves while the
-keyboard is open (Q8). The session runs from a contributor's laptop with its own WebSocket client,
-outside the gateway, sending only navigation keys and test text. It changes no code and touches no
-server. Results go into `samsung_tizen.py`'s "Verified live" notes and fill every TBD here.
-
-**Results (2026-12-05, Aman's OK, a roommate at the TV; WebSocket remote and read-only REST only).**
-IP Control wasn't paired, so the deployed IOC's pairing wasn't put at risk; `pictureMode` (part of
-Q8) is unmeasured.
+**Session 1 (2026-12-05, Aman's OK, a roommate at the TV; WebSocket remote and read-only REST
+only).** It tested typing text directly (option A). IP Control wasn't paired, so the deployed IOC's
+pairing wasn't put at risk.
 
 | Q | Answer |
 |---|---|
 | Q1 | **No, for YouTube.** The search keyboard opened, but `send_text` never appeared in it |
 | Q2 | Text with no keyboard open (home screen; YouTube with the box closed) is **silently dropped**: no error, no event |
-| Q3 | **No keyboard event** from YouTube's keyboard (no `ms.remote.imeStart` within 8 s; nothing after typing or `end_text`) |
-| Q4 | Search is the top item of YouTube's left sidebar; sequence likely `left`, `up`, `enter` (not yet confirmed from a cold start) |
-| Q5–Q7 | Not measured: moot once Q1 failed |
-| Q8 | REST `visible` tracks YouTube in front; nothing seen that marks the keyboard as open |
-| — | The TV dropped the **first** (pairing) WebSocket connection ~3 s after its first key; later connections on the saved token were stable. A driver must reconnect once after pairing |
-| — | Open: whether WebSocket text works in *any* field on this TV (Samsung's own search couldn't be opened in time) |
+| Q3 | **No keyboard event** from YouTube's keyboard (no `ms.remote.imeStart` within 8 s) |
+| Q4 | Search is the top item of YouTube's left sidebar; the way there is likely `left`, `up`, `enter` (not yet confirmed) |
+| — | `up`, `enter` and `home` work inside YouTube (the gate for D) |
+| — | The TV dropped the **first** (pairing) WebSocket connection ~3 s after its first key; later connections were stable. (The keyboard walk can use IP Control keys instead.) |
 
-**Review gate:** Aman OKs the session (hardware before review; **given 2026-12-05**), then reviews
-this document, re-scored with these results, before anything is built against the real TV or
-reaches the Obelisk.
+**Session 2 (not yet run).** It needs screenshots for its readback (**no live tests until the
+screenshot tool exists**), and Aman's OK as before. It measures:
+
+| # | Measure |
+|---|---|
+| M1 | the key sequence to Search from YouTube's home, from a cold start |
+| M2 | T_OPEN: time from Search's `enter` to a usable keyboard |
+| M3 | the real layout vs §5, including column 7's empty cells and the wide keys' spans |
+| M4 | where `up` from each wide key lands; where the highlight starts when Search opens |
+| M5 | whether `right` and `down` are walls (decides homing) |
+| M6 | that CLEAR empties the box and SEARCH submits |
+| M7 | the key-gap sweep: a test string at 1.0 / 0.5 / 0.3 / 0.2 / 0.15 s, dropped keys counted from screenshots. This sets `TV_KEY_GAP_S` and T_TOTAL, shared with `write-gateway.md`'s experiment |
+
+**Review gate:** Aman OKs session 2, then reviews this document with its results before anything is
+built against the real TV or reaches the Obelisk.
 
 **Open risks**, likelihood (L) and consequence (C):
 
 | # | Scenario | L | C | Handling |
 |---|---|---|---|---|
 | 1 | A roommate reads another's searches in the changelog (shared-area rule) | Med | Med | **Decision for Aman:** log as is (like "who turned the TV on"), or show the query only to its sender and owners |
-| 2 | A search lands in the signed-in YouTube account's history and recommendations | High | Low–Med | Can't be fixed in software; tell the household, or sign the TV into a shared account |
-| 3 | A YouTube update moves the search box and searches start expiring | Med | Low | S2 makes it visible; re-run the session's T3 |
-| 4 | ~~Q3 finds no keyboard event, so S1 relies on a timed wait~~ **Happened 2026-12-05**, and worse: text doesn't reach YouTube at all | — | — | Decision reopened (§4) |
+| 2 | A YouTube update changes the layout and v1 silently types wrong searches | Med | Low | one reviewed layout table; re-check after updates; v2 readback catches it |
+| 3 | `right`/`down` aren't walls, so homing as designed doesn't exist | Med | Med | find another wall from M5; otherwise a slower measured gap and per-character re-planning; v2 readback |
+| 4 | A search lands in the signed-in YouTube account's history and recommendations | High | Low–Med | can't be fixed in software; tell the household, or sign the TV into a shared account |
