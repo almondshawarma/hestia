@@ -24,7 +24,7 @@ $env:EPICS_CA_ADDR_LIST = "<obelisk-CA-reachable-ip>"; python gui\hestia_gui.py
 ```
 
 (The Obelisk IOC currently binds loopback only; expose it over Tailscale via a CA gateway
-when you want remote access — see docs/DEPLOYMENT.md.)
+when you want remote access; remote users go through the web dashboard instead.)
 
 ## Notes / next
 

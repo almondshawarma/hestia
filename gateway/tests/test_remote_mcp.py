@@ -1,4 +1,4 @@
-"""The remote MCP (homelab design hestia-remote-mcp.md, M1-M6): mcp/hestia_mcp.py --http as a
+"""The remote MCP (docs/design/remote-mcp.md, M1-M6): mcp/hestia_mcp.py --http as a
 subprocess in front of a real gateway, driven by the MCP SDK's own client the way a roommate's
 Claude Code would be, with the headers `tailscale serve` would add. Skipped without the mcp SDK."""
 import json

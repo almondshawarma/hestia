@@ -8,8 +8,8 @@ hardware, waits for the readback, and records every attempt against the person w
       bot  (Discord user id)          │ pacing: one FIFO lane per hardware class (pacing.py)
       mcp  (the person's own token)   │ log:    SQLite, every attempt (changelog.py)
 
-The approved design (tier 2) lives in the private homelab repo, docs/design/hestia-write-gateway.md;
-R-numbers below refer to its requirements.
+The approved design (tier 2) is docs/design/write-gateway.md; R-numbers below refer to its
+requirements.
 
 API (all JSON; every call but /health needs `Authorization: Bearer <front-end secret>`, and says
 who the user is in `X-Hestia-User`: a tailscale login, a Discord id, or the person's MCP token):

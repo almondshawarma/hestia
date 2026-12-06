@@ -25,5 +25,6 @@ caproto-monitor HES:LR:BME1:TEMP
   `HES:RM<x>:` prefixes. This is where others get scoped control. Not enforced yet: no IOC
   checks an `.acf`, so for now Channel Access is protected only by who can reach the ports.
 - **Web dashboard** publishes `127.0.0.1:8097` only and is reached through `tailscale serve`
-  (HTTPS `:9097`), which tells it who's asking. Rooms are visible to owners only. See
-  `../docs/DEPLOYMENT.md` "Web dashboard access" before touching its ports.
+  (HTTPS `:9097`), which tells it who's asking, and reads and writes through the write gateway
+  (`../docs/design/write-gateway.md`). Keep it loopback-only: serve being the one way in is
+  what makes the identity header trustworthy.

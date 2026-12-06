@@ -15,7 +15,7 @@ services:
     restart: unless-stopped
     ports:
       # Loopback only by default (Velocity is a managed/shared subnet). Change to the
-      # router-LAN IP once you have your own router — see docs/DEPLOYMENT.md "Going live".
+      # router-LAN IP on the server (a private override, not this file).
       - "127.0.0.1:1883:1883"
     volumes:
       - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
@@ -163,7 +163,7 @@ services:
       - ../bots/policy.yaml:/app/policy.yaml:ro
     depends_on: [hestia-gateway]
 
-  # Remote MCP: roommates' own Claude, over the tailnet (homelab design hestia-remote-mcp.md). Every
+  # Remote MCP: roommates' own Claude, over the tailnet (design: docs/design/remote-mcp.md). Every
   # request needs the person's token AND the Tailscale login `serve` sets, naming the same person.
   # Host-net and LOOPBACK ONLY; publish with: tailscale serve --bg --https=9098 http://127.0.0.1:8089
   # (serve, never funnel). Holds no CA client; reads and writes go through the gateway. See mcp/.

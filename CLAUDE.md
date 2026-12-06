@@ -28,7 +28,7 @@ USB-attached puck, offline), and default **MQTT** (the deployed path). Read `doc
 - **Server = "the Obelisk"** (Aman's homelab host). The IOC + broker + bridge run there in
   **Docker**; deps live in `ioc/requirements.txt` + `bridge/requirements.txt` (not the root one).
   **Only Aman deploys.** Don't push changes to the Obelisk or edit `deploy/` expecting to run it
-  unless asked. Deploy state + how-it-runs: `docs/DEPLOYMENT.md`.
+  unless asked. How it runs: `deploy/README.md` (the server's as-built details stay private).
 
 ## Stay in sync — pull Aman's updates at the START of every session
 
@@ -75,6 +75,45 @@ plate it can reset the ESP32. Ways in, by what you're building:
 
 The gateway's tests run the sim IOCs on test-only ports and never touch the house:
 `python -m pytest gateway -m "not devices"` (seconds) / `-m devices` (about a minute).
+
+## How we decide things (the graded approach)
+
+Rigor scales with what it costs to get it wrong: nuclear QA calls this the **graded approach**
+(DOE's nuclear safety management rule, 10 CFR 830). Process applied evenly to everything becomes
+ceremony, and ceremony gets skipped exactly when it matters. Before any non-trivial work, state the
+tier and why in one line, e.g. "Tier 2: it writes to a servo on someone's light switch."
+
+| Tier | When | What it gets |
+|---|---|---|
+| **0, just do it** | Reversible in a minute, affects only you, no hardware, no shared data: a typo, a sim tweak, a local notebook | Nothing extra |
+| **1, light** | Something others reuse or rely on: a feature, an IOC change, an analysis people will quote, a front-end | The need in one line · an acceptance check written **before** the work · at least one alternative and why not · how it fails and what happens then · checked against the acceptance check at the end, in the PR |
+| **2, full** | Moving parts or mains · anything that writes to a device in someone's room · other people's data or privacy · a service the house depends on · hard to undo · an interface others build against (the PV namespace, the gateway API, `gateway/access.py`) | A design doc in `docs/design/`, and **Aman reviews it before it touches hardware or the server** |
+
+When unsure, go up a tier. A tier-2 design is short (a page that gets read beats ten that don't)
+and has these parts; `docs/design/write-gateway.md` and `docs/design/remote-mcp.md` are the worked
+examples, so copy their shape:
+
+1. **Need and ConOps:** who uses it, what goes wrong today, normal and off-normal cases.
+2. **Requirements:** `ID | shall… | rationale | verification (Test/Analysis/Inspection/Demo) | source`,
+   each measurable and free of design detail.
+3. **Alternatives:** at least two real options, weights fixed *before* scoring, the decision, and
+   what would change it.
+4. **Hazards and failure modes:** what could hurt a person, a device or someone's privacy; an FMEA
+   row per part that can fail; the safe state; which protection must not be software alone.
+5. **Interfaces:** every boundary, with its protocol, limits and who may change it.
+6. **Verification:** per requirement, the step, the expected result and where the evidence lives.
+7. **Review gate:** who reviews before hardware or the server, and the open risks.
+
+How it runs day to day:
+- **The contributor drafts the need and the acceptance check; Claude reviews them hard**, then
+  plans. If Claude has to draft them, it marks them "drafted by Claude, not yet reviewed".
+- **An approved design is a baseline.** Change it by PR with the reason. If code changes an
+  interface or a requirement, update the design in the same PR.
+- **Close the loop:** report each acceptance item pass or fail with evidence (a test name, a
+  reading, a log line). Don't call done what nobody checked; name what's still open.
+- **Claude's review isn't sign-off.** Aman's is.
+- **Cite standards honestly:** by document number and version (NASA SE Handbook, ITER PCDH).
+  Give a section or page only if you opened the document; never invent a clause number.
 
 ## Conventions that matter
 
@@ -141,8 +180,8 @@ The gateway's tests run the sim IOCs on test-only ports and never touch the hous
 
 ## The other docs
 
-`docs/NAMING.md` (PV namespace — read first) · `ARCHITECTURE.md` · `DEPLOYMENT.md` (as-built on
-the Obelisk) · `PUCK-SETUP.md` · `GIT-CRASH-COURSE.md` · `PRIVACY.md` · `THEORY.md` +
+`docs/NAMING.md` (PV namespace — read first) · `ARCHITECTURE.md` · `docs/design/` (approved
+tier-2 designs: the write gateway, the remote MCP) · `PUCK-SETUP.md` · `GIT-CRASH-COURSE.md` · `PRIVACY.md` · `THEORY.md` +
 `BUILD-JOURNAL.md` (the concepts + running log, backbone of the eventual video) · `ITER-PCDH.md`
 (rules borrowed from ITER's Plant Control Design Handbook) + `SDD.md` (the device registry and
 acceptance-test design). Cite outside standards by document number and version; don't commit

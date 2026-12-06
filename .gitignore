@@ -67,5 +67,14 @@ docker-compose.override.yml.*
 # EPICS autosave/restore snapshots
 as_*.sav
 
-docs/
+# ── Hestia: private docs (the rest of docs/ is public) ────────────────────────
+# as-built server details (hosts, ports, LAN layout)
+docs/DEPLOYMENT.md
+# the owner's runbook
+docs/HANDBOOK.md
+# personal roadmap notes
+docs/DIGITAL-TWIN.md
+docs/FUSION-CONTROLS-ROADMAP.md
+# onboarding notes, not yet reviewed for publishing
+docs/BUILD-NIGHT.md
 visualization/
