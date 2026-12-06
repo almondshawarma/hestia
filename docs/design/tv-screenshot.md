@@ -8,6 +8,13 @@ living room may capture (they can already control the TV), every capture is logg
 isn't told; the measurement session (§7) is approved. The rest is not yet reviewed.
 Values marked **TBD (Qn)** come from the measurement session in §7.
 
+> **Session result, 2026-12-05: A′ fails the gate on this TV.** The set runs **Tizen 10.0**. Its
+> only capture library (`libvideo-capture.so`) loads `libtzcapturec.so`, which the platform refuses
+> to any app we can install: `Operation not permitted` (TrustZone). Getting past that would mean
+> defeating the TV's security sandbox, which Hestia rules out. The service was uninstalled the same
+> night. What remains is §3's re-score: B (a camera) only with the household's agreement, and D
+> (readbacks without pixels). See §7.
+
 This does not touch the TV-search work ([`tv-search.md`](tv-search.md) on its branch): no change to
 `gateway/access.py`, `ioc/drivers/tv/`, or `ioc/tv_ioc.py`. §5 says where the two meet.
 
@@ -76,7 +83,7 @@ Weights, fixed before scoring: **privacy** 35 % · **reliability** 25 % · **eff
 | **A′** | 4 (sees only the screen) | 2 (private library, firmware updates) | 3 | 1 | 4 | **2.90** |
 | B | 1 (a camera in the shared room) | 3 | 2 | 5 | 4 | 2.55 |
 
-**Decision (draft): A′, if it passes the gate.** **Sensitivity:** B overtakes A′ if privacy weighs
+**Decision (draft): A′, if it passes the gate. It didn't (2026-12-05, §7).** **Sensitivity:** B overtakes A′ if privacy weighs
 under about 26 % (the rest scaled up), and ties if a hood physically limits the camera to the screen
 (privacy 2 → 2.90). If A′ fails the gate, B goes ahead only with all four residents' agreement: a
 camera in a shared room is their decision, not a code review's.
@@ -161,6 +168,18 @@ service.
 | Q7 | After a full power cycle: is the service back (it starts on boot), and is Developer Mode still on? |
 | Q8 | Is a phone mirrored with Smart View captured, and can REST tell that mirroring is in front? |
 | Q9 | With Developer Mode turned off, does the installed service keep running? |
+
+**Results (2026-12-05, Aman at the TV; run from the Obelisk).** The session installed our trimmed
+build (`tv/tvshot/`), never TVShot as published.
+
+| Q | Answer |
+|---|---|
+| Q1 | **Developer Mode exists** (Apps tab, code 12345; digits sent over the WebSocket remote didn't open it, entering them from the user's side did). Host IP set to the Obelisk; `sdb` answered. **The SDK's default certificate is refused** (`Check certificate error: Invalid certificate chain`). A Samsung certificate (Tizen Studio 6.1 Certificate Manager, *Public* privilege, this TV's DUID) installs and starts the package |
+| Q2 | **No.** `/ping` reports `tizen=10.0`, only the Tizen 8+ library present. Every capture throws: `libvideo-capture.so` → `libtzcapturec.so: cannot open shared object file: Operation not permitted`. The key check worked (no key → 401) |
+| Q3–Q9 | Moot once Q2 failed |
+
+Also found: the TV IOC's WebSocket remote is now paired (token in its `/data` volume), and the TV
+drops the first connection right after pairing (as `tv-search.md` §8 saw).
 
 **Review gate:** Aman OKs the session (it puts Developer Mode and a sideloaded package on a shared
 TV), then reviews this document re-scored with the results and decides open risk 1, before the fork

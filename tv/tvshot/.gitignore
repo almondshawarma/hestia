@@ -1,0 +1,6 @@
+HestiaShot/bin/
+HestiaShot/obj/
+# the key is put in at build time, never committed
+HestiaShot/res/key.txt
+*.png
+!HestiaShot/shared/res/hestiashot.png
