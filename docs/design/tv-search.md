@@ -5,8 +5,8 @@ and the gateway's write path. **Addendum to** [`write-gateway.md`](write-gateway
 [`tv-screenshot.md`](tv-screenshot.md). **Reviewer:** Aman, before hardware and the Obelisk.
 **Status:** **baselined** at phase 0 (PR #8, merged 2026-12-06). **Revision 1** (this version)
 changes the baseline before phase 1, for the reasons below, and awaits Aman's review. Drafted by
-Claude from the contributor's decisions. The need is unchanged and reviewed. In §2, A1–A4, A8 and A9
-are as reviewed; **A3, A5, A6, A7 and A10 are revised or new, drafted by Claude, not yet reviewed.**
+Claude from the contributor's decisions. The need is unchanged and reviewed. The acceptance check
+(§2) has been reviewed by the contributor, including revision 1's revised A3, A5, A6, A7 and new A10.
 **TBD** values come from the layout survey (§8). Not yet checked against the NASA SE Handbook or the
 ITER PCDH as a whole.
 
