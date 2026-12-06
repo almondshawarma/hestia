@@ -1,6 +1,6 @@
 # Hestia PV dashboard (`pvdash`)
 
-A live view of the apartment's PVs (pucks, LCDs, printer, switches, TV), with inline controls for
+A live view of the apartment's PVs (pucks, LCDs, printer, switches, TV, lights, fans), with inline controls for
 the everyday actuators and a log of recent commands, themed to match the Helios homepage. Linked
 from the homepage as a service tile.
 
@@ -19,9 +19,12 @@ useful when the gateway is down. It has no Channel Access client of its own.
   - `GET /api/log` → the changelog entries this person may see. `GET /api/whoami` → login, owner.
 - `index.html`: polls `/api/pvs` every 1.5 s and renders PVs grouped by device. Writable PVs sit at
   the top of their card as controls, drawn by signal name: a `:VAL`/`:RBV` pair is a toggle
-  (switches, TV power and mute), `VOL:STEP` is − / +, `APP:VAL` / `SRC:VAL` are pickers (apps from
-  `TV1:APPS`), `KEY:VAL` is a remote keypad, `LCD<n>:MSG` is a text box (32 chars, the display's
-  width). **Every control shows the readback, never its own command**, and a readback whose IOC
+  (switches, TV power and mute, light and fan power, fan oscillation; `PWR` comes first),
+  `VOL:STEP` is − / +, `APP:VAL` / `SRC:VAL` / fan `MODE:VAL` are pickers (apps from `TV1:APPS`),
+  `KEY:VAL` is a remote keypad, `LCD<n>:MSG` is a text box (32 chars, the display's width), light
+  `BRT:VAL` is a 1–100 slider that writes once on release (not on every step of a drag: the gateway
+  rate-limits each person), and fan `SPD:VAL` / `TMR:VAL` are buttons 1..the device's own `SPD:MAX`
+  / `TMR:MAX`, with no timer "cancel" (only the fan's button may cancel it, design D9). **Every control shows the readback, never its own command**, and a readback whose IOC
   says INVALID shows "—" instead of a stale 0. MINOR (last-known) values are tinted amber.
   "Recent commands" shows the log; hover a row for the reason.
 

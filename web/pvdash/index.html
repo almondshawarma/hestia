@@ -86,6 +86,10 @@ nav{position:fixed;top:0;left:0;right:0;height:var(--nav-h);z-index:100;border-b
 .rd{color:var(--white);min-width:2.2em;text-align:center}
 .keypad{display:grid;grid-template-columns:repeat(3,36px);gap:.25rem}
 .keypad .btn{padding:.3rem 0}
+.slider{accent-color:var(--amber);width:120px;vertical-align:middle;cursor:pointer}
+.seg{display:inline-flex;gap:.25rem;flex-wrap:wrap}
+.seg .btn{padding:.25rem .45rem}
+.btn.active{color:var(--amber);border-color:var(--amber-border);background:rgba(232,140,42,0.12)}
 .toggle{display:inline-flex;align-items:center;gap:.5rem;cursor:pointer;background:none;border:1px solid var(--border);
   border-radius:2px;padding:.2rem .45rem;font-family:var(--font-mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--white-dim)}
 .toggle .knob{width:26px;height:14px;border-radius:8px;background:rgba(242,237,228,0.12);position:relative;transition:background .15s;flex:0 0 auto}
@@ -212,7 +216,8 @@ function ensureRow(c, sig, isControl){
     + `<svg class="spark" width="60" height="16" viewBox="0 0 60 16" preserveAspectRatio="none" hidden>`
     + `<polyline fill="none" stroke="var(--field-blue-bright)" stroke-width="1" vector-effect="non-scaling-stroke"/></svg>`
     + `<span class="val"></span>`;
-  (isControl ? c.ctlsEl : c.rowsEl).appendChild(r);
+  if (isControl && sig === 'PWR:VAL') c.ctlsEl.prepend(r);   // power first: it's what you reach for
+  else (isControl ? c.ctlsEl : c.rowsEl).appendChild(r);
   return (c.rows[sig] = r);
 }
 
@@ -308,6 +313,48 @@ function ensureText(row, name, maxlen){
   controlBox(row).append(inp, button('send', `write ${name}`, send), button('clear', 'clear the display', () => putPV(name, '', row)));
   row._txt = true;
 }
+// BRT:VAL: a 1-100 slider. It writes once, on release, not on every pixel of a drag: the gateway
+// rate-limits each person, and a dimmer only needs where you let go. The number is the readback.
+function ensureSlider(row, name){
+  if (row._sl) return row._sl;
+  const sl = document.createElement('input');
+  Object.assign(sl, {type:'range', min:1, max:100, step:1, className:'slider', title:name});
+  const rd = document.createElement('span'); rd.className = 'rd';
+  sl.addEventListener('input', () => { sl._hold = Date.now() + 8000; rd.textContent = sl.value + '…'; });
+  sl.addEventListener('change', async () => {
+    sl.classList.add('pending'); sl._hold = Date.now() + 6000;   // until the readback lands
+    await putPV(name, Number(sl.value), row);
+  });
+  controlBox(row).append(sl, rd);
+  return (row._sl = {sl, rd});
+}
+function setSlider(s, value, known){
+  if (s.sl._hold && Date.now() < s.sl._hold && Number(value) !== Number(s.sl.value)) return;  // landing
+  s.sl._hold = 0; s.sl.classList.remove('pending');
+  if (known){ s.sl.value = value; s.rd.textContent = `${value}%`; } else s.rd.textContent = '—';
+}
+// SPD:VAL, TMR:VAL: one button per value, 1..the device's own limit (its :MAX PV); the lit one is
+// the readback. No "0" button for the timer: only the fan's own button may cancel it (design D9).
+function ensureSegments(row, name, n, label){
+  if (row._seg && row._seg.n === n) return row._seg;
+  const box = controlBox(row); box.innerHTML = '';
+  const wrap = document.createElement('div'); wrap.className = 'seg';
+  const btns = [];
+  for (let i = 1; i <= n; i++){
+    const b = button(label(i), `${name} = ${i}`, () => { b.classList.add('pending'); putPV(name, i, row); });
+    b.dataset.v = i; btns.push(b); wrap.appendChild(b);
+  }
+  box.appendChild(wrap);
+  return (row._seg = {n, btns});
+}
+function setSegments(seg, value, known){
+  for (const b of seg.btns){
+    const on = known && Number(b.dataset.v) === Number(value);
+    b.classList.toggle('active', on);
+    if (on) b.classList.remove('pending');
+  }
+}
+const FAN_MODES = ['normal','natural','sleep','auto'];
 const TV_INPUTS = ['HDMI1','HDMI2','HDMI3','HDMI4','TV'];
 function renderControl(row, name, sig, pvs){
   const dev = name.slice(0, name.length - sig.length);   // "HES:LR:TV1:"
@@ -324,6 +371,17 @@ function renderControl(row, name, sig, pvs){
     setPicker(ensurePicker(row, name), TV_INPUTS, rbv && rbv.value, sevOK(rbv));
   } else if (sig === 'KEY:VAL'){
     ensureKeypad(row, name);
+  } else if (sig === 'BRT:VAL'){                       // dimmable light
+    const rbv = pvs[rbvName];
+    setSlider(ensureSlider(row, name), rbv && rbv.value, sevOK(rbv));
+  } else if (sig === 'SPD:VAL' || sig === 'TMR:VAL'){  // fan speed, fan off-timer hours
+    const timer = sig === 'TMR:VAL', rbv = pvs[rbvName];
+    const max = Number((pvs[dev + (timer ? 'TMR:MAX' : 'SPD:MAX')] || {}).value) || (timer ? 6 : 5);
+    setSegments(ensureSegments(row, name, max, i => timer ? `${i}h` : String(i)), rbv && rbv.value, sevOK(rbv));
+    if (timer) row.title = "the fan's own off timer, in hours; a remote write can set it but not cancel it (use the fan's button)";
+  } else if (sig === 'MODE:VAL'){                      // fan mode
+    const rbv = pvs[rbvName];
+    setPicker(ensurePicker(row, name), FAN_MODES, rbv && rbv.value, sevOK(rbv));
   } else if (pvs[rbvName] && rbvName !== name){
     const rbv = pvs[rbvName];   // a :VAL/:RBV pair (switch, TV power, mute): toggle on the readback
     setToggle(ensureToggle(row, name), rbv && !!rbv.value, sevOK(rbv));

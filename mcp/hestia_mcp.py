@@ -94,11 +94,18 @@ def describe() -> str:
     return ("Hestia PVs are HES:<AREA>:<DEVICE><n>:<SIGNAL> (EPICS Channel Access). Areas: LR living "
             f"room, KI kitchen, RMA–RMD the per-occupant rooms{OCCUPANTS}, etc. "
             "Devices: BME env sensor, MIC sound, LUX light, PRINT1 the 3D printer (in the living room), "
-            "TV1 the living-room television, SW wall-switch flippers, LCD a puck's display. Signals: "
-            "TEMP/RH/PRES/LUX/LVL readings; actuators use VAL (setpoint, write) / RBV (readback, trust "
-            "this). You act as one person: you see and control their areas only. A write answers "
+            "TV1 the living-room television, SW wall-switch flippers, LCD a puck's display, GLOBE/LAMP "
+            "dimmable lights, FAN a tower fan. Signals: TEMP/RH/PRES/LUX/LVL readings; actuators use VAL "
+            "(setpoint, write) / RBV (readback, trust this). Lights: PWR on/off, BRT brightness 1-100 "
+            "(LVL is the dimmer's raw level). Fans: PWR on/off, SPD speed 1..SPD:MAX, OSC oscillation "
+            "on/off, MODE normal/natural/sleep/auto, TMR the fan's own off timer in hours 1..TMR:MAX "
+            "(read the :MAX PVs first; this fan's timer stops at 6), TEMP its own thermometer. Turning a "
+            "fan on remotely also starts its off timer (a safe state that doesn't need Hestia); a remote "
+            "write can't cancel it, only the fan's button can. STAT says whether a device is "
+            "reachable. You act as one person: you see and control their areas only. A write answers "
             "confirmed (with the readback), unconfirmed, sent, refused or error; only `confirmed` "
-            "means the device did it. Switch writes are paced 3 s apart, so don't retry quickly.")
+            "means the device did it. Switch writes are paced 3 s apart, so don't retry quickly. "
+            "To change several things together (e.g. lights off and the TV on), see list_scenes.")
 
 
 @mcp.tool()
@@ -144,10 +151,11 @@ def get_history(name: str, ctx: Context, minutes: int = 60) -> list[dict] | dict
 
 @mcp.tool()
 def set_pv(name: str, value: str, ctx: Context) -> dict:
-    """Write a setpoint PV as this person. Numbers for on/off (1/0), VOL:STEP, BRT (1-100), SPD
-    (fan speed), TMR (fan off-timer hours, 1-12); text for APP/SRC/KEY/LCD MSG and fan MODE
-    (normal/natural/sleep/auto). The gateway decides whether it's allowed, and the answer says whether
-    the device confirmed it."""
+    """Write a setpoint PV (a :VAL) as this person. Numbers for on/off (PWR, OSC, MUTE: 1/0),
+    VOL:STEP, light BRT (1-100), fan SPD (1..its SPD:MAX) and fan TMR (off-timer hours, 1..its
+    TMR:MAX; 0 is refused: only the fan's button cancels its timer); text for APP/SRC/KEY/LCD MSG and
+    fan MODE (normal/natural/sleep/auto). The gateway decides whether it's allowed, and the answer
+    says whether the device confirmed it."""
     token, via, may_write = who(ctx)
     if not may_write:
         return {"ok": False, "error": "this person hasn't let the AI act (stdio: "
