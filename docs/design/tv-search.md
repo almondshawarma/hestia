@@ -5,7 +5,8 @@ and the gateway's write path. **Addendum to** [`write-gateway.md`](write-gateway
 [`tv-screenshot.md`](tv-screenshot.md). **Reviewer:** Aman, before hardware and the Obelisk.
 **Status:** **baselined** at phase 0 (PR #8, merged 2026-12-06). **Revision 1** (this version)
 changes the baseline before phase 1, for the reasons below. **Revision 1.1** answers Aman's review
-of revision 1 (PR #12: changes requested) and awaits his re-review. Drafted by Claude from the
+of revision 1; Aman **approved** it, R1.6 included, and it is the **baseline** (PR #12, merged
+2026-12-06). R1.14 records his note on approval. Drafted by Claude from the
 contributor's decisions. The need is unchanged and reviewed. The acceptance check (§2) has been
 reviewed by the contributor, including revision 1's revised A3, A5, A6, A7 and new A10, and
 revision 1.1's revised A4, A5 and A7.
@@ -32,6 +33,7 @@ ITER PCDH as a whole.
 | R1.11 | the IOC launches YouTube itself as the job's first step (`launch_app`, which it already has), not counted as another command (new S18); the worker takes a screenshot before the `enter` on the sidebar's Search: **3 captures per search instead of 2**. Supersedes R1.5's YouTube launch by keys | the home row reorders with recent use, so opening YouTube by keys is an `enter` on an unchecked screen | Aman's review point 2 |
 | R1.12 | the key budget counts the keys that open search, the homing after every word (and before edge letters), and the CLEAR on each retry (§5) | as written, a long query that is working could hit the budget and `FAULT` | Aman's review point 3 |
 | R1.13 | the reader's gate is now **deterministic, offline, and never given the expected text**, replacing "no screenshot leaves the house" (which `tv_screenshot` already contradicts). The decision (Tesseract) stands | a vision model fails the last two: a reader told the query is biased to confirm it, which is A6's false match; and web and Discord searches have no AI in them | Aman's comment on PR #12 |
+| R1.14 | S17 protects against **one** fault per word. Two drops that push the same way can overshoot the one-key margin, and a key the TV registers twice (a double) overshoots both the margin and a path from the homing corner, whose target sits on the edge (drops alone only fall short there). Recorded as open risk 10; the sim gains a double rate and a multi-fault run as evidence; phase 4 counts drops and doubles separately | the margin is one key; a double moves the wrong way for the rule that makes paths from home safe | Aman's note on approving PR #12 |
 
 **Already decided:** searches may appear in the changelog (shared-area rule, gateway R9). **Key gap
 0.2 s** (agreed with Aman), set by `HESTIA_TV_KEY_GAP_S`; it spaces every TV key, a person's
@@ -276,6 +278,7 @@ closed, nothing pressed, `STATE`/`STAT` say why.
 | IOC | down | no keys reach the TV | gateway reads fail | Low | fails safe |
 | Dead reckoning | dropped key, drift | wrong text; highlight off SEARCH | pre-submit check | Low–Med | S8 homing; S9 no blind submit |
 | Dead reckoning | dropped arrow mid-word | a letter's `enter` off the keyboard opens a suggestion or the sidebar | nothing until the end, by design (B) | Med | S17 margin and monotonic paths from home; A5's sim check |
+| Dead reckoning | two drops, or a doubled key, in one word | as above: S17 covers one fault per word | nothing until the end | Med | phase 4 counts them; open risk 10 |
 | Launch | YouTube resumes a video or another screen | worker keys move the wrong screen | check on the sidebar's Search | Low | S18 (no key path from home), S9 |
 | Physical remote | pressed mid-search | worker keys move the wrong screen until the check | L6 report, else the next check | Low–Med | S4, S9; open risk 6 |
 | Reader | false match | wrong query `confirmed` | nothing, by construction | Med | S10; S16 (never given the query); A6; results page as a second signal |
@@ -290,7 +293,7 @@ closed, nothing pressed, `STATE`/`STAT` say why.
 | PV namespace | the seven `SEARCH:*` PVs; `NAMING.md` rows first | Aman, PR |
 | TV IOC (`ioc/tv_ioc.py`) | PVs, state machine, gate, key list, key budget, T_ACK/T_IDLE/T_MAX, cancel-on-command; the job's own YouTube launch via the driver's `launch_app` (S18); uppercase names; unique `alarm_group` for `RBV` and `STATE` | IOC owners, PR |
 | TV driver | **no change** unless L6 finds a remote-press event; then the IOC subscribes to it | IOC owners, PR |
-| Sim driver | keyboard model built from survey data, with a drop rate | IOC owners, PR |
+| Sim driver | keyboard model built from survey data, with a drop rate and a double rate (a key registered twice) | IOC owners, PR |
 | `access.py` | front-ends may write `SEARCH:VAL` only; S12 value check | Aman, PR |
 | Gateway worker (new) | dead-reckoning planner with S17's margin, homing, keys via the `tv_key` lane, three captures per search via the capture path under the requester | Aman, PR |
 | Gateway reader (new) | crop, colour check, Tesseract; never given the query (S16); `pytesseract` in `gateway/requirements.txt`; `tesseract-ocr` and `tesseract-ocr-eng` in `gateway/Dockerfile` | Aman, PR |
@@ -302,8 +305,9 @@ closed, nothing pressed, `STATE`/`STAT` say why.
 Each phase ends at a gate. Nothing in a later phase starts before the gate.
 
 **Phase 0: review.** Done: PR #8. **Revision 1** was reviewed by Aman (PR #12, changes requested);
-**revision 1.1** (this version) answers that review and is re-reviewed by him before phase 1,
-including R1.6's change to the team's check-cadence decision.
+**revision 1.1** (this version) answers that review, and Aman approved it, R1.6's change to the
+team's check-cadence decision included (PR #12, merged 2026-12-06). Phase 1 may start once its own
+preconditions hold.
 
 **Phase 1: layout survey (S1).** Needs the screenshot service confirmed deployed and **Aman's OK**.
 Keys via `KEY:VAL`, YouTube opened with `APP:VAL` (as the IOC will do it, S18; there's no search job
@@ -348,7 +352,10 @@ A3–A5 and A7–A10 pass.
 
 **Phase 4: real TV.** Label ~50 captures (Claude reads them through `tv_screenshot`, a person
 confirms) and judge A6. Confirm the 0.2 s gap: count retypes caused by drops, and raise the gap if
-they're common. Set T_TOTAL. Then run A2 (10 runs). Aman reviews the evidence and deploys.
+they're common. **Count drops and doubles separately** (R1.14), from the box text at the pre-submit
+check against the planned path: a missing letter is a dropped `enter`, a repeated letter a doubled
+`enter`, a letter short of the planned one a dropped arrow, and one past it a doubled arrow. Count
+words with two or more faults. These set open risk 10's likelihood. Set T_TOTAL. Then run A2 (10 runs). Aman reviews the evidence and deploys.
 
 | Req. | Step | Expected | Evidence |
 |---|---|---|---|
@@ -358,6 +365,7 @@ they're common. Set T_TOTAL. Then run A2 (10 runs). Aman reviews the evidence an
 | S4 | `KEY:VAL` via gateway and direct CA (and a reported remote press, if L6 finds one) | `CANCELLED` before the next key | sim tests |
 | S18 | a search from home, from YouTube mid-video and from another app; the launch refused | the IOC's launch doesn't cancel its job; an unexpected screen stops at the check on Search; a refused launch refuses the write | sim tests |
 | S8, S9, S17 | drop at each position; drift off the keyboard | no letter press off the keyboard; exact `confirmed` after a retype, or `unconfirmed`; never submit off SEARCH | `gateway -m devices` |
+| S17 (R1.14) | sim with two drops in a word, and with one doubled key, at each position | **reported, not pass/fail:** how often a letter press lands off the keyboard, per fault type | sim test output, read with phase 4's counts |
 | S10 | reader on ~50 labelled captures | ≥ 49/50; zero false matches | fixture test |
 | S11 | one search | one row, R14 +1, three captures under the requester | gateway test |
 | S12 | bad characters, empty, 40 bytes | refused with the allowed set | `test_policy.py` |
@@ -381,3 +389,4 @@ the evidence before deploy.
 | 7 | Drops are common at 0.2 s, so many searches need a retype | Low–Med | Low | phase 4 counts them; raise the gap, then consider per-chunk checks (C) |
 | 8 | The keyboard isn't a clean rectangle (wide keys, a page-switch key), so S17's "a dropped key only falls short" doesn't hold for some letter | Low–Med | Low–Med | phase 2 checks every letter against the survey; A5's sim check proves it per position; per-word checks (C) for words with an unprotected letter |
 | 9 | Launching YouTube while it's open resumes a video or a menu, not the landing screen | Med | Low | L1 measures it; the check on Search stops the job without `enter` |
+| 10 | Two drops in one word, or a doubled key, carry a letter press off the keyboard; S17 covers one fault per word, and a double defeats a path from home (R1.14) | TBD (phase 4) | Low–Med | phase 4 counts drops, doubles and multi-fault words; if they matter, in order of cost: re-home every few letters instead of every word, widen the margin to two keys where the grid allows, check per word (C) for the words affected |
