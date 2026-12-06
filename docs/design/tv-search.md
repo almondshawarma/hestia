@@ -20,7 +20,8 @@ used are cited where they're used.
 **Carried forward:**
 - **Team decisions (2026-12-06):** check by screenshot after each word or every 5 characters,
   whichever comes first; searches may be visible in the changelog under the shared-area rule
-  (gateway R9).
+  (gateway R9); **a 0.2 s key gap** (agreed with Aman), set as the gateway's
+  `HESTIA_TV_KEY_GAP_S`. That lane spaces every TV key, a person's `KEY:VAL` included.
 - **Session 1 facts (2026-12-05, Aman's OK, a roommate at the TV):**
   - YouTube's search keyboard ignores WebSocket text (`send_text`);
   - the TV raises no keyboard event (`ms.remote.imeStart`);
@@ -106,7 +107,9 @@ front-end ──POST /write SEARCH:VAL──▶ gateway ──CA put──▶ TV
    cites the capture that shows it (§8 phase 1).
 2. **It works.** From the web, against the real TV starting on its home screen, a query from the
    allowed set ends `confirmed`, with YouTube showing results for exactly that query (checked by a
-   person), within **T_TOTAL (TBD, phase 4)**, in 10 of 10 runs.
+   person), within **T_TOTAL**, in 10 of 10 runs. T_TOTAL is ~15–20 s by estimate for a 12-character
+   query at the 0.2 s gap (~60 presses ≈ 12 s, plus the checks and the keyboard opening), and is set
+   from phase 4's runs.
 3. **The IOC is in control.** With the worker killed mid-search, the IOC goes `FAULT` within T_HBT,
    and no key reaches the TV after that. A `SEARCH:KEY` write while not `RUNNING`, or for another
    job, never reaches the driver (sim tests).
@@ -274,8 +277,9 @@ move phase 1 didn't probe is treated as unknown, and the planner never relies on
 screenshot check every word or 5 characters catches any assumption that turns out wrong.
 
 **Moved out of phase 1:**
-- **The key gap** starts at the gateway's 1.0 s and is tuned on the real TV in phase 4. That run
-  also sets T_TOTAL, and it feeds `write-gateway.md`'s key-gap experiment.
+- **The key gap** is 0.2 s (agreed with Aman). Phase 4 confirms the TV keeps up at that speed: the
+  screenshot checks count dropped keys. If it drops keys, raise the gap. That run also sets T_TOTAL
+  and feeds `write-gateway.md`'s key-gap experiment.
 - **The screen reader's labelled captures** start with phase 1's (about 15–20). They grow to ~50
   from phase 4's first real runs, labelled by a person, before A6 is judged.
 - **SEARCH's results screen** (the final check) is captured during phase 4's first runs.
@@ -306,7 +310,8 @@ All of A3–A5 and A7–A9 pass in the gateway's tests.
 
 **Phase 4: real TV.** In order:
 1. a few labelled runs to grow the screen reader's captures to ~50, then judge A6;
-2. tune the key gap down from 1.0 s;
+2. confirm the 0.2 s key gap: no dropped keys across the runs, counted by the screenshot checks;
+   raise it if not;
 3. A2: 10 runs.
 
 Aman reviews with the evidence, and deploys.
