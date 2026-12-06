@@ -7,8 +7,8 @@ and the gateway's write path. **Addendum to** [`write-gateway.md`](write-gateway
 changes the baseline before phase 1, for the reasons below. **Revision 1.1** answers Aman's review
 of revision 1 (PR #12: changes requested) and awaits his re-review. Drafted by Claude from the
 contributor's decisions. The need is unchanged and reviewed. The acceptance check (§2) has been
-reviewed by the contributor through revision 1 (revised A3, A5, A6, A7 and new A10); **revision
-1.1's changes to A4, A5 and A7 are drafted by Claude, not yet reviewed.**
+reviewed by the contributor, including revision 1's revised A3, A5, A6, A7 and new A10, and
+revision 1.1's revised A4, A5 and A7.
 **TBD** values come from the layout survey (§8). Not yet checked against the NASA SE Handbook or the
 ITER PCDH as a whole.
 
