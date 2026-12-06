@@ -12,8 +12,10 @@ directly? On YouTube it can't (§9), so this is the keyboard walk that experimen
 decision). Values marked **TBD (Mn)** come from the second session (§9). Not yet checked against the
 NASA SE Handbook or the ITER PCDH (do that before review, as `write-gateway.md` §9 did).
 
-**Related:** [`tv-screenshot.md`](tv-screenshot.md) (its own branch and review). A screenshot is the
-readback this design lacks. v1 doesn't depend on it; v2 would (§4).
+**Related:** [`tv-screenshot.md`](tv-screenshot.md), merged 2026-12-06. Its session showed captures
+work on this TV: a median 0.13 s, including YouTube's search keyboard with its highlight box. Captures
+are wired through the gateway (`POST /screenshot`) and the MCP (`tv_screenshot`), but **not yet
+deployed**. A screenshot is the readback this design lacks. v1 doesn't depend on it; v2 would (§4).
 
 ## 1. Need and ConOps
 
@@ -110,10 +112,19 @@ day a documented YouTube search parameter passes a DIAL test, because it needs n
 **Within D, open-loop or closed-loop** (proposed, **decision for the contributor and Aman**):
 - **v1 open-loop:** plan, press, trust the plan. S10/S11 bound the damage of a dropped key. No new
   dependencies.
-- **v2 closed-loop:** after each word (or each key), read the screen through
+- **v2 closed-loop:** after each word, read the screen through
   [`tv-screenshot.md`](tv-screenshot.md)'s capture: check the search box and the highlight, re-plan
-  on a mismatch, and let the gateway answer `confirmed`. It depends on that design passing its own
-  gate, and it adds a capture of a shared screen per search (its privacy rules apply).
+  on a mismatch, and let the gateway answer `confirmed`. That design has passed its gate on this TV
+  (captures show the keyboard's highlight), so v2 is feasible. Three things are still open:
+  - **Where the loop lives (decision for Aman).** Captures are a gateway feature for front-ends, but
+    this design's sequencer is in the TV IOC, which isn't one. The options:
+    - the gateway runs the check;
+    - the IOC calls the capture service directly, which skips the gateway's log and limits;
+    - a front-end (e.g. the MCP) does the checking.
+  - **Capture budget.** The gateway allows 30 captures a minute per person, so a capture after every
+    key exceeds it within the first minute (~60 keys per query). One per word fits.
+  - **Privacy.** Each check is a capture of a shared screen, under that design's rules: anyone who
+    can see the living room may capture, and every capture is logged.
 
 ## 5. Keyboard model
 
@@ -195,7 +206,7 @@ experiment (**M7**).
 | Gateway | `access.py`: `SEARCH:VAL` in `TV_WRITABLE` and `_STRING_SIGS`, the S2/S5 check in `coerce`; `gateway.py`: `readback_for` returns none for `SEARCH:VAL` (verdict `sent`); README rules | Aman, by PR |
 | Web | `index.html` `renderControl`: a search box for `SEARCH:VAL`, showing `SEARCH:STAT` | Aman, by PR |
 | MCP / bot | MCP gets it through `set_pv` with no change; a bot alias is later | Aman, by PR |
-| Screenshot capture (v2 only) | per [`tv-screenshot.md`](tv-screenshot.md) | per that design |
+| Screenshot capture (v2 only) | `POST /screenshot {tv}` → 960×540 PNG, 30/min per person, logged as `<tv>:SCREEN`, per [`tv-screenshot.md`](tv-screenshot.md); where the search's loop calls it from is open (§4) | Aman, by PR |
 
 ## 8. Verification
 
@@ -226,8 +237,10 @@ pairing wasn't put at risk.
 | — | `up`, `enter` and `home` work inside YouTube (the gate for D) |
 | — | The TV dropped the **first** (pairing) WebSocket connection ~3 s after its first key; later connections were stable. (The keyboard walk can use IP Control keys instead.) |
 
-**Session 2 (not yet run).** It needs screenshots for its readback (**no live tests until the
-screenshot tool exists**), and Aman's OK as before. It measures:
+**Session 2 (not yet run).** Its readback is screenshots instead of a roommate's eyes. Captures work
+on this TV (`tv-screenshot.md` §7), so session 2 waits only for them to be **deployed** and for
+Aman's OK. Read the screen with the MCP's `tv_screenshot` (or `POST /screenshot`), within the
+30-per-minute limit: one capture per check, not per key. It measures:
 
 | # | Measure |
 |---|---|
@@ -237,7 +250,7 @@ screenshot tool exists**), and Aman's OK as before. It measures:
 | M4 | where `up` from each wide key lands; where the highlight starts when Search opens |
 | M5 | whether `right` and `down` are walls (decides homing) |
 | M6 | that CLEAR empties the box and SEARCH submits |
-| M7 | the key-gap sweep: a test string at 1.0 / 0.5 / 0.3 / 0.2 / 0.15 s, dropped keys counted from screenshots. This sets `TV_KEY_GAP_S` and T_TOTAL, shared with `write-gateway.md`'s experiment |
+| M7 | the key-gap sweep: a test string at 1.0 / 0.5 / 0.3 / 0.2 / 0.15 s, with one capture of the search box per string to count dropped keys. This sets `TV_KEY_GAP_S` and T_TOTAL, shared with `write-gateway.md`'s experiment |
 
 **Review gate:** Aman OKs session 2, then reviews this document with its results before anything is
 built against the real TV or reaches the Obelisk.
