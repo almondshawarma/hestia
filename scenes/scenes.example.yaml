@@ -1,0 +1,36 @@
+# Hestia scenes and schedules: copy to scenes.yaml (gitignored: schedules show people's routines).
+# Design: docs/design/devices-and-scenes.md. The gateway re-reads this file when it changes.
+#
+# A scene is a list of ordinary writes, run as the person who asks (Discord /scene, the MCP's
+# run_scene) or as the person a schedule names. Every step must be something that person could
+# write by hand; if any isn't, the whole scene is refused before anything moves.
+# `as:` is a person's name in the gateway policy (olive is made up; this file is public).
+# Steps between `wait`s run at the same time. Values are what /write takes (see gateway/access.py).
+
+scenes:
+  movie:
+    title: Movie night
+    steps:
+      - {pv: HES:LR:SW:LIGHT:VAL, value: 0}
+      - {pv: HES:LR:TV1:PWR:VAL, value: 1}
+      - {wait: 8}                          # let the TV boot before asking for an app
+      - {pv: HES:LR:TV1:APP:VAL, value: Netflix}
+
+  bedtime:
+    title: Bedtime (room B)
+    steps:
+      - {pv: HES:RMB:GLOBE1:BRT:VAL, value: 20}
+      - {pv: HES:RMB:GLOBE1:PWR:VAL, value: 1}
+      - {pv: HES:RMB:FAN1:PWR:VAL, value: 1}   # also starts the fan's own off timer (D9)
+      - {pv: HES:RMB:FAN1:SPD:VAL, value: 2}
+      - {pv: HES:RMB:FAN1:OSC:VAL, value: 1}
+      - {pv: HES:RMB:FAN1:TMR:VAL, value: 8}
+
+  lights-out:
+    title: Lights out (room B)
+    steps:
+      - {pv: HES:RMB:GLOBE1:PWR:VAL, value: 0}
+
+schedules:
+  - {scene: bedtime, at: "23:30", days: weekdays, as: olive}
+  - {scene: lights-out, at: "00:30", days: daily, as: olive}

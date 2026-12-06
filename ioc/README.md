@@ -9,7 +9,8 @@ Caproto **soft IOCs**, one per device class. Each subscribes to the MQTT field b
 | `printer_ioc.py`| 3D printer (CC2)      | `HES:<AREA>:PRINT<n>:*`              | ✅ v0 |
 | `switch_ioc.py` | servo switch flippers | `HES:<AREA>:SW:<LOAD>:{VAL,RBV}`     | ✅ v0 |
 | `tv_ioc.py`     | televisions (any brand, via `drivers/tv/`) | `HES:<AREA>:TV<n>:*` | ✅ v1 |
-| `light_ioc.py`  | lamps / globes        | `…:{PWR,BRT}` (+ RBV)                | TODO |
+| `light_ioc.py`  | dimmable lights (via `drivers/light/`: Kasa, sim) | `HES:<AREA>:{GLOBE,LAMP}<n>:{PWR,BRT}:{VAL,RBV}` | ✅ v0 |
+| `fan_ioc.py`    | fans (via `drivers/fan/`: Tuya, sim) | `HES:<AREA>:FAN<n>:{PWR,SPD,OSC,MODE,TMR}:{VAL,RBV}`, `TEMP` | ✅ v0 |
 | `motor_ioc.py`  | curtain / blind tilt  | `…:{VAL,RBV,MOVN,HOMED}`             | TODO |
 
 ## Run
@@ -49,6 +50,12 @@ capabilities, readback `Quality`), `sim.py` is the reference implementation, and
 2. Register it in `drivers/tv/__init__.py` (`DRIVERS`).
 3. `python tv_ioc.py --driver <brand> --tv <ip> --probe` connects, reads once, prints JSON.
 4. `python tv_ioc.py --driver <brand> --tv <ip>` serves the same `HES:<AREA>:TV<n>:*` PVs.
+
+`light_ioc.py` and `fan_ioc.py` follow the same split, with one IOC serving several devices of
+the class: `HESTIA_LIGHTS` / `HESTIA_FANS` list them as specs (`drivers/specs.py`), e.g.
+`RMB:GLOBE1=kasa@<ip>#4-100`, where `#lo-hi` is the light's calibrated range from
+`tools/light_sweep.py`. Secrets (a Tuya local key) come from env by the device's tag
+(`HESTIA_TUYA_KEY_RMB_FAN1`), never from the spec. Design: `docs/design/devices-and-scenes.md`.
 
 A readback the hardware can't give is declared, not faked. The IOC maps each capability's `Quality`
 to EPICS alarm severity on its `:RBV`: NO_ALARM (the TV reported it), MINOR (last-known only),

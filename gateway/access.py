@@ -3,7 +3,7 @@
 Three rules, in this order, decide every write:
 
   1. Kind. Only some kinds of PV are writable by anyone (switches, the TV's everyday controls, LCD
-     messages). The printer and every sensor stay read-only, owners included, until a device class
+     messages, dimmable lights, fans). The printer and every sensor stay read-only, owners included, until a device class
      is added here on purpose. See WRITABLE_KINDS below.
   2. Area. A PV in a shared area (anything not HES:RM<x>:) is open to everyone; a room is open to
      the people whose `rooms` list it, and to owners.
@@ -31,6 +31,14 @@ TV_WRITABLE = {"PWR:VAL", "MUTE:VAL", "VOL:STEP", "APP:VAL", "SRC:VAL", "KEY:VAL
 # vendor codes: Samsung's include KEY_FACTORY, the service menu. Applies to every front-end.
 KEYS = {"power", "home", "back", "up", "down", "left", "right", "enter",
         "play", "pause", "stop", "menu", "exit"}
+# Dimmable lights and fans (docs/design/devices-and-scenes.md). TMR:VAL takes 1-12 h only: a remote
+# write may start or change the fan's own off timer, never cancel it (D9, the safe state).
+LIGHT_DEV = re.compile(r"(GLOBE|LAMP)\d+")
+LIGHT_WRITABLE = {"PWR:VAL", "BRT:VAL"}
+FAN_WRITABLE = {"PWR:VAL", "SPD:VAL", "OSC:VAL", "MODE:VAL", "TMR:VAL"}
+FAN_MODES = {"normal", "natural", "sleep", "auto"}
+# Whole-number signals with a range other than on/off: (lowest, highest).
+RANGES = {"BRT:VAL": (1, 100), "SPD:VAL": (1, 5), "TMR:VAL": (1, 12)}
 
 
 def parts(pv: str) -> list[str]:
@@ -50,6 +58,8 @@ def writable_kind(pv: str) -> bool:
       switches  HES:<A>:SW:<LOAD>:VAL                  servo flipper (open-loop RBV)
       TV        HES:<A>:TV<n>:{PWR,MUTE}:VAL, VOL:STEP, {APP,SRC,KEY}:VAL
       LCD       HES:<A>:LCD<n>:MSG                     text on a puck's display
+      light     HES:<A>:{GLOBE,LAMP}<n>:{PWR,BRT}:VAL  dimmable lights
+      fan       HES:<A>:FAN<n>:{PWR,SPD,OSC,MODE,TMR}:VAL
       printer   never: NOZ/BED heat things, CMD stops jobs (no interlock design yet)
     """
     p = parts(pv)
@@ -62,6 +72,10 @@ def writable_kind(pv: str) -> bool:
         return sig in TV_WRITABLE
     if re.fullmatch(r"LCD\d+", dev):
         return sig == "MSG"
+    if LIGHT_DEV.fullmatch(dev):
+        return sig in LIGHT_WRITABLE
+    if re.fullmatch(r"FAN\d+", dev):
+        return sig in FAN_WRITABLE
     return False
 
 
@@ -92,7 +106,7 @@ def verdict(person: Person, pv: str) -> tuple[bool, str]:
     return True, ""
 
 
-_STRING_SIGS = {"APP:VAL", "SRC:VAL", "KEY:VAL", "MSG"}
+_STRING_SIGS = {"APP:VAL", "SRC:VAL", "KEY:VAL", "MSG", "MODE:VAL"}
 
 
 def coerce(pv: str, value):
@@ -108,7 +122,9 @@ def coerce(pv: str, value):
             raise ValueError(f"text longer than {STRING_MAX} bytes")
         if sig == "KEY:VAL" and text.lower() not in KEYS:
             raise ValueError(f"key {text!r} is not one of {', '.join(sorted(KEYS))}")
-        return [text.lower() if sig == "KEY:VAL" else text]
+        if sig == "MODE:VAL" and text.lower() not in FAN_MODES:
+            raise ValueError(f"mode {text!r} is not one of {', '.join(sorted(FAN_MODES))}")
+        return [text.lower() if sig in ("KEY:VAL", "MODE:VAL") else text]
     if isinstance(value, bool):
         value = int(value)
     if isinstance(value, float) and not value.is_integer():
@@ -120,7 +136,13 @@ def coerce(pv: str, value):
     if sig == "VOL:STEP":
         if abs(n) > STEP_MAX:
             raise ValueError(f"step larger than {STEP_MAX}")
-    elif n not in (0, 1):                      # SW:<L>:VAL, PWR:VAL, MUTE:VAL are on/off
+    elif sig in RANGES:
+        lo, hi = RANGES[sig]
+        if not lo <= n <= hi:
+            raise ValueError(f"expected {lo}-{hi}" + (
+                " (a remote write can't cancel the fan's off timer; use the fan's button)"
+                if sig == "TMR:VAL" and n == 0 else ""))
+    elif n not in (0, 1):                      # SW:<L>:VAL, PWR, MUTE, OSC are on/off
         raise ValueError("expected 0 or 1")
     return n
 
@@ -141,12 +163,15 @@ class People:
 
     def __init__(self, people: dict[str, Person], by_tailscale: dict, by_discord: dict, by_token: dict):
         self.people = people
-        self._by = {"web": by_tailscale, "bot": by_discord, "mcp": by_token}
+        # `sched` (scenes/scheduler.py) names the person a schedule runs for by their policy name.
+        # It runs on the server with its own secret, so it is trusted to name anyone; every step is
+        # still checked against that person's access (devices-and-scenes design, D7, D8).
+        self._by = {"web": by_tailscale, "bot": by_discord, "mcp": by_token, "sched": dict(people)}
 
     def resolve(self, frontend: str, claim: str | None, via: str | None = None) -> Person:
         """The person a front-end's identity claim names, or UNKNOWN (R2). The web claims a
         tailscale login, the bot a Discord user id; the MCP passes the person's own token, which
-        is only ever compared as a hash.
+        is only ever compared as a hash; the scheduler names the person as the policy does.
 
         `via` is the remote MCP's second factor (remote-MCP design M1): the Tailscale login that
         `tailscale serve` reported for the request. When it's given, the token must belong to the

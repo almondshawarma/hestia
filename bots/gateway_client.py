@@ -100,8 +100,28 @@ class GatewayClient:
         finally:
             conn.close()
 
+    def scenes(self, user, via: str | None = None) -> dict:
+        """-> {scenes: [{name, title, pvs}], error}: the scenes this person can see."""
+        code, body = self._call("GET", "/scenes", user, via=via)
+        if code != 200:
+            raise GatewayDown(body.get("error") or f"HTTP {code}")
+        return body
+
+    def scene(self, user, name: str, via: str | None = None) -> dict:
+        """Run a scene as this person -> {ok, verdict: ok|partial|failed|refused, steps: [write
+        answers], error}. Every step is an ordinary write: same policy, readback and log."""
+        return self._call("POST", "/scene", user, {"name": name}, via)[1]
+
     def log(self, user, limit: int = 20) -> list[dict]:
         return self._call("GET", f"/log?limit={int(limit)}", user)[1].get("entries", [])
+
+
+def describe_scene(result: dict) -> str:
+    """A scene's answer for a person: the outcome, then one line per step."""
+    v, name = result.get("verdict"), result.get("scene")
+    head = {"ok": f"✅ scene `{name}` done", "partial": f"⚠️ scene `{name}` partly done",
+            "failed": f"⚠️ scene `{name}` failed"}.get(v, f"🔒 scene `{name}` refused: {result.get('error')}")
+    return "\n".join([head] + [describe(s) for s in result.get("steps", [])])
 
 
 def describe(result: dict) -> str:

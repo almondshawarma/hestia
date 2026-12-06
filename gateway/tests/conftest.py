@@ -31,10 +31,14 @@ sys.path.insert(0, str(GW_DIR))
 # Test-only CA ports, so a sim you're running by hand on 5064/5076/5077 doesn't collide. Forced,
 # not defaulted: a machine-wide EPICS_CA_ADDR_LIST (e.g. the Obelisk's IP) would otherwise point
 # the tests at the real house.
-CA_PORTS = {"puck_ioc.py": 5164, "switch_ioc.py": 5176, "tv_ioc.py": 5177}
+CA_PORTS = {"puck_ioc.py": 5164, "switch_ioc.py": 5176, "tv_ioc.py": 5177,
+            "light_ioc.py": 5178, "fan_ioc.py": 5179}
 os.environ["EPICS_CA_ADDR_LIST"] = " ".join(f"127.0.0.1:{p}" for p in CA_PORTS.values())
 os.environ["EPICS_CA_AUTO_ADDR_LIST"] = "no"
 os.environ["HESTIA_PRINTER_AREA"] = "LR"
+# The light and fan IOCs' default devices, forced so a contributor's own .env can't change the catalog.
+os.environ["HESTIA_LIGHTS"] = "RMB:GLOBE1=sim"
+os.environ["HESTIA_FANS"] = "RMB:FAN1=sim"
 
 import access  # noqa: E402
 import gateway  # noqa: E402
