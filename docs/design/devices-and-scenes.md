@@ -154,7 +154,10 @@ sign-off.
   is checkable by readback. **KP405 probed 2026-12-06:** reachable over the legacy local protocol
   with no TP-Link login.
 - **S2** The brightness sweep: floor (lowest level with no flicker or buzz) and ceiling (where
-  brightness stops visibly rising). **TBD (S2).**
+  brightness stops visibly rising). **Done 2026-12-06** (`tools/light_sweep.py`): **floor 1,
+  ceiling 100**, steady at every level going up and coming down, and visibly brighter at every
+  step to 100. So the spec needs no `#lo-hi` (the default is 1-100), and D12's mapping reduces to
+  the perceptual curve in `curve.py`.
 - **S3** 20 writes per device through the gateway, timed (D3), with `tools/bringup_writes.py` (the
   device's real IOC on loopback behind a throwaway gateway; nothing on the Obelisk). **Fan done
   2026-12-06:** 20/20 confirmed, median 1.16 s, max 1.23 s. The first run found a bug: a write
