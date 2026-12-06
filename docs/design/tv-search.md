@@ -5,8 +5,8 @@ changes `gateway/access.py` and the gateway's write path, interfaces every front
 **Addendum to** [`write-gateway.md`](write-gateway.md) and [`tv-screenshot.md`](tv-screenshot.md).
 **Reviewer (gate before hardware and the Obelisk):** Aman.
 **Status:** **new plan, 2026-12-06**, replacing the earlier drafts (they are in this file's git
-history). Drafted by Claude from the contributor's direction. The need is **drafted by Claude, not yet
-reviewed**; the acceptance check has been reviewed by the contributor. Values marked **TBD (Ln)** come from the layout survey (§8,
+history). Drafted by Claude from the contributor's direction. The need and the acceptance check have
+been reviewed by the contributor. Values marked **TBD (Ln)** come from the layout survey (§8,
 phase 1). Not yet checked against the NASA SE Handbook or the ITER PCDH as a whole; the ITER rules
 used are cited where they're used.
 
@@ -52,7 +52,7 @@ used are cited where they're used.
 
 ## 1. Need and ConOps
 
-**Need (drafted by Claude, not yet reviewed).** Anyone who may use the living-room TV can start a
+**Need.** Anyone who may use the living-room TV can start a
 YouTube search by typing the query into a front-end (web, MCP; Discord later), without steering the
 TV's on-screen keyboard themselves. The query that runs is the one they typed, as read back from the
 screen, and no key is pressed for them unless the TV's own controller allows it.
