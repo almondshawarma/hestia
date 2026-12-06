@@ -88,9 +88,9 @@ others are TBC.
 | Sensirion **SHT45** | T / RH | I²C **0x44** (variants at 0x45, 0x46 exist) | 1.08–3.6 V | 0.32 mA measuring; heater 60 / 100 mA at "200 mW" | ±0.1 °C, ±1.0 %RH typ.; heater ≤ 1 s per command, ≤ 10 % duty | active; $12.50 (Adafruit 5665) | [SHT4x v7.3](https://sensirion.com/media/documents/33FD6951/6A7C10A0/HT_DS_Datasheet_SHT4x_V7.3.pdf) |
 | Sensirion **SCD41** (bedrooms) / **SCD40** (elsewhere) | CO₂ | I²C **0x62** | 2.4–5.5 V | 15 / 18 mA avg periodic; **175 / 205 mA** peak at 3.3 V | SCD40 specified 400–2000 ppm; **SCD41 400–5000 ppm** and single-shot | active; SCD41 $49.95 (Adafruit 5190) | [SCD4x v1.3](https://sensirion.com/media/documents/E0F04247/631EF271/CD_DS_SCD40_SCD41_Datasheet_D1.pdf) (newer revision exists, TBC) |
 | Vishay **VEML7700** | ambient light | I²C **0x10** (fixed) | 2.5–3.6 V | 45 µA | 0 to ~140 klx (BH1750 saturates outdoors) | active; $4.95 (Adafruit 4162) | [VEML7700 rev 1.8](https://www.vishay.com/docs/84286/veml7700.pdf) |
-| Bosch **BMP390** (or keep BME280) | pressure (door slams, weather) | I²C 0x76/0x77 (TBC from DS) | 1.65–3.6 V (TBC) | µA | ±3 Pa relative (Bosch page; TBC in DS) | Adafruit 4816 out of stock 2026-12-06, $10.95 | [BMP390 product page](https://bosch-sensortec.com/products/environmental-sensors/pressure-sensors/bmp390) |
+| Bosch **BMP390** (or keep BME280) | pressure (door slams, weather) | I²C **0x76** (SDO to GND) or **0x77** (SDO to VDDIO); SDO must not float | 1.65–3.6 V (VDD), 1.2–3.6 V (VDDIO) | 3.2 µA at 1 Hz; 320 µA max peak | ±3 Pa relative (±0.03 hPa, 700–1100 hPa); ±50 Pa absolute typ. | Adafruit 4816 out of stock 2026-12-06, $10.95 | [BMP390 DS002 rev 1.7](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmp390-ds002.pdf) |
 | Hi-Link **HLK-LD2410C** | presence (24 GHz FMCW) | UART **256000** 8N1, 3.3 V IO; OUT pin high = present | **5 V** (5–12 V, 5 V advised) | **79 mA** avg; supply must give > 200 mA | 0.75–6 m, ±60°; still/seated people | active, TBC price | [LD2410C manual v1.00](https://www.sudo.is/docs/esphome/components/ld2410/HLK-LD2410C_manual_v1.00.pdf) (third-party copy of Hi-Link's PDF) |
-| I²S MEMS mic, **ICS-43434** breakout | sound level, on-device features | I²S (SCK, WS, SD) | 3.3 V | ~1 mA (TBC) | real dBA after SPL calibration | **EOL**: TDK marks it EOL, DigiKey last-time-buy 15 Jun 2026; Adafruit breakout out of stock. **INMP441 is NR/ND** too. See §12, Q3 | [ICS-43434](https://invensense.tdk.com/products/ics-43434/) |
+| I²S MEMS mic, **ICS-43434** breakout | sound level, on-device features | I²S (SCK, WS, SD) | 3.3 V | ~1 mA (TBC) | real dBA after SPL calibration | **EOL**: TDK marks it EOL, DigiKey last-time-buy 15 Jun 2026; Adafruit breakout out of stock. **INMP441 is NR/ND**, and DigiKey lists Knowles' **SPH0645LM4H-B as obsolete** too. See §12, Q3 | [ICS-43434](https://invensense.tdk.com/products/ics-43434/) |
 | MAX9814 analog mic (fallback footprint) | relative loudness | ADC1 (GPIO34) | 3.3 V | few mA (TBC) | bias ≈ 1.05 V at 3.3 V (bench) | on hand | [MAX9814](https://www.analog.com/en/products/max9814.html) |
 | Sensirion **SEN66** (AQ nodes only) | PM1/2.5/4/10, RH/T, VOC, NOx, CO₂ | I²C **0x6B** | **3.15–3.6 V** (3.3 V only) | **90 mA** avg (Sensirion catalog); max **TBC** (DigiKey lists 350 mA) | has a fan: needs an air path | active; sensor price TBC; Adafruit SEN6x breakout $4.50 (6331) | [SEN66 product page](https://www.sensirion.com/products/catalog/SEN66) (datasheet "SEN6x", 10/2026, linked there) |
 | HD44780 16×2 + **PCF8574** backpack (optional) | local display | I²C 0x20–0x27 (PCF8574) or 0x38–0x3F (PCF8574A) | 5 V for contrast | backlight TBC (measure) | PCF8574 V_IH = 0.7 × V_CC = 3.5 V at 5 V: **3.3 V logic is out of spec** (§8) | on hand | [TI PCF8574](https://www.ti.com/lit/pdf/scps069) |
@@ -131,7 +131,10 @@ Two 3.3 V rails, both fed from one 5 V input:
 - **3V3_S**: a separate LDO on the carrier (AP7361C-33) for every sensor.
 
 The two 3.3 V rails are **never tied together** (two regulators in parallel fight). The devkit's
-3V3 pin is not connected to anything on the carrier. Grounds are common.
+3V3 pin is not connected to anything on the carrier. Grounds are common. The I²C pull-ups go to
+3V3_S, and 3V3_S is never switched off while the ESP32 runs: the BMP390 datasheet warns that a
+pin held high while its interface supply is off can be damaged through its ESD diodes, and the
+same is true of most sensors on the bus.
 
 **Can the devkit's onboard regulator carry everything?** No, not with a SEN66 fitted, and
 it's a bad idea even without one. With every sensor on the devkit's 3.3 V pin, the peak is about
@@ -301,16 +304,21 @@ probe. **Firmware requirement for all of it:** every node syncs time by NTP and 
    (calipers). Is the module a WROOM (16/17 free)?
 2. **VIN diode:** does the Elegoo devkit have a diode between USB VBUS and VIN? (Diode test with a
    multimeter, unpowered.) This decides whether a USB cable can stay plugged in with carrier power on.
-3. **Mic:** the ICS-43434 is EOL and the INMP441 NR/ND. Buy breakouts for the v1 batch now while
-   stock lasts, or pick a successor in production with a 3.3 V I²S interface (TDK's T5848 is in
-   production but runs at 1.8 V, so it needs level shifting). The board keeps the analog footprint
-   as a fallback either way.
-4. **SEN66:** the max supply current and the connector pinout from Sensirion's SEN6x datasheet (the
-   download timed out this session). Native connector on the carrier, or Adafruit's SEN6x breakout on
+3. **Mic:** all three common 3.3 V I²S MEMS mics are going away: the ICS-43434 is EOL, the INMP441
+   NR/ND, the SPH0645LM4H-B obsolete at DigiKey (checked 2026-12-06). Recommendation: buy I²S mic
+   modules for the v1 batch now while stock lasts, and for v2 look at a PDM mic in production (the
+   ESP32's I²S peripheral can receive PDM, and ESPHome's `i2s_audio` microphone has a PDM option;
+   not yet tested here). TDK's T5848 is in production with an I²S output but runs at 1.8 V, so it
+   needs level shifting. The board keeps the analog footprint as a fallback either way.
+4. **SEN66:** the max supply current and the connector pinout from Sensirion's SEN6x datasheet
+   (v0.92, Dec 2025, per Sensirion's download center; every copy tried on 2026-12-06 timed out or
+   404'd). Get it before laying out J6. Native connector on the carrier, or Adafruit's SEN6x breakout on
    Qwiic? (Its 3.3 V regulator is rated up to 100 mA, which is near the SEN66's 90 mA average.)
 5. **How many nodes** in the v1 batch and which rooms; how many SEN66; LCD on every puck or some;
    e-ink later?
-6. **Pressure:** keep the BME280 (in hand; its T/RH would be redundant) or move to a BMP390?
+6. **Pressure:** keep the BME280 (in hand; its T/RH would be redundant) or move to a BMP390
+   (±3 Pa relative, which is what door slams need)? If both are ever on one board, strap them to
+   different addresses (0x76 / 0x77).
 7. **PV names (tier 2, `docs/NAMING.md`, by PR):** `BME<n>` names a chip that is leaving. Keep it
    so dashboards don't break, or add a function-named device code (say `ENV<n>:{TEMP,RH,PRES}`)?
    NAMING also has no signals yet for VOC and NOx indices, PM1/PM4/PM10, or the SCD's own T/RH, and
@@ -318,8 +326,8 @@ probe. **Firmware requirement for all of it:** every node syncs time by NTP and 
 8. **Firmware framework:** `puck.yaml` uses the Arduino framework; ESPHome's I²S microphone path is
    best supported on ESP-IDF. The carrier firmware will likely move to ESP-IDF. Is that OK for the
    existing breadboard pucks, or do they stay on the old file?
-9. Values marked TBC: BMP390 address and supply from DS002; LD2410C price; I²S mic current;
-   backlight current (measure); devkit regulator part; PTC rating.
+9. Values marked TBC: LD2410C price; I²S mic current; backlight current (measure); devkit
+   regulator part; PTC rating; the 1-Wire pull-up for long probe cables.
 
 ## 13. Verification (when the boards exist)
 
@@ -341,6 +349,8 @@ probe. **Firmware requirement for all of it:** every node syncs time by NTP and 
 - Sensirion, *SCD4x datasheet* v1.3 (Sept. 2022): electrical specifications, Table 4.
 - Sensirion, *Datasheet SHT4x* v7.3 (June 2026): §4.9 Heater Operation.
 - Vishay, *VEML7700* rev. 1.8 (28 Nov 2024), document 84286.
+- Bosch Sensortec, *BMP390 Datasheet* BST-BMP390-DS002-07, rev. 1.7 (March 2021): supply, accuracy,
+  I²C address selection by SDO.
 - Shenzhen Hi-Link, *HLK-LD2410C manual* v1.00 (2022-11-07): §4.2 pins, §5.4–5.5 mounting, §7
   electrical, §8 radome guidelines.
 - TI, *PCF8574* datasheet (SCPS069): input-high threshold. Not opened this session beyond that.
