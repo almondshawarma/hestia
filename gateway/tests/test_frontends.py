@@ -67,9 +67,20 @@ def test_describe_never_calls_unconfirmed_a_success():
         assert not describe({"verdict": v, "pv": "P", "value": 1, "error": "x"}).startswith("✅")
 
 
-@pytest.mark.parametrize("path", ["web/pvdash/pv_web.py", "bots/hestia_bot.py", "mcp/hestia_mcp.py"])
+FRONTENDS = ["web/pvdash/pv_web.py", "bots/hestia_bot.py", "mcp/hestia_mcp.py", "scenes/scheduler.py"]
+
+
+@pytest.mark.parametrize("path", FRONTENDS)
 def test_frontends_hold_no_channel_access(path):
     """Inspection half of A1/R1: no front-end imports a CA client, so none can write around the
     gateway (its policy, pacing and log)."""
     src = (REPO / path).read_text(encoding="utf-8")
     assert not re.search(r"^\s*(import|from)\s+caproto", src, re.M), path
+
+
+@pytest.mark.parametrize("path", FRONTENDS + ["bots/gateway_client.py"])
+def test_frontends_hold_no_vendor_library(path):
+    """Devices-and-scenes D2: no front-end talks to a device's own protocol (Kasa, Tuya, the TV's),
+    so a new front-end needs no device code and a new device needs no front-end code."""
+    src = (REPO / path).read_text(encoding="utf-8")
+    assert not re.search(r"^\s*(import|from)\s+(kasa|tinytuya|samsungtvws|pycentauri)\b", src, re.M), path

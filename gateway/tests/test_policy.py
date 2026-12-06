@@ -34,8 +34,20 @@ TABLE = [
     ("unknown", "HES:RMA:SW:LIGHT:VAL",  False),
     ("unknown", "HES:RMB:LCD1:MSG",      False),
     ("unknown", "HES:LR:TV1:APP:VAL",    True),
+    # dimmable lights and fans (docs/design/devices-and-scenes.md)
+    ("olive",   "HES:RMB:GLOBE1:BRT:VAL",  True),
+    ("olive",   "HES:RMB:GLOBE1:PWR:VAL",  True),
+    ("olive",   "HES:RMB:GLOBE1:LVL",      False),   # the device's raw level is a reading
+    ("rami",    "HES:RMB:GLOBE1:PWR:VAL",  False),   # someone else's room
+    ("olive",   "HES:RMB:FAN1:MODE:VAL",   True),
+    ("olive",   "HES:RMB:FAN1:TMR:VAL",    True),
+    ("olive",   "HES:RMB:FAN1:TEMP",       False),
+    ("olive",   "HES:RMB:FAN1:SPD:RBV",    False),
+    ("rami",    "HES:RMB:FAN1:SPD:VAL",    False),
+    ("unknown", "HES:RMB:FAN1:PWR:VAL",    False),
 ]
-GOOD = {"HES:LR:TV1:KEY:VAL": "home", "HES:LR:TV1:APP:VAL": "YouTube"}
+GOOD = {"HES:LR:TV1:KEY:VAL": "home", "HES:LR:TV1:APP:VAL": "YouTube",
+        "HES:RMB:FAN1:MODE:VAL": "sleep"}
 
 
 def test_table_is_big_enough():

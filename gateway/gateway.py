@@ -7,6 +7,7 @@ hardware, waits for the readback, and records every attempt against the person w
       web  (tailscale serve login)    │ policy: bots/policy.yaml `people:` (access.py)
       bot  (Discord user id)          │ pacing: one FIFO lane per hardware class (pacing.py)
       mcp  (the person's own token)   │ log:    SQLite, every attempt (changelog.py)
+      sched (a policy person's name)  │ scenes: scenes/scenes.yaml (scenes.py)
 
 The approved design (tier 2) is docs/design/write-gateway.md; R-numbers below refer to its
 requirements.
@@ -19,6 +20,9 @@ who the user is in `X-Hestia-User`: a tailscale login, a Discord id, or the pers
     POST /write {pv,value}  -> verdict confirmed | unconfirmed | sent | refused | error  (R7)
     GET  /log[?limit=n]     changelog entries the person may see                       (R9)
     POST /screenshot {tv}   -> a PNG of what that TV shows now, logged  (docs/design/tv-screenshot.md)
+    GET  /scenes            scenes the person can see (docs/design/devices-and-scenes.md)
+    POST /scene {name}      run one: every step an ordinary write as this person
+                            -> verdict ok | partial | failed | refused, with each step's answer
     GET  /health            operational | partly | not, with reasons                   (R16)
 
     HESTIA_GW_SECRET_WEB=... HESTIA_GW_SECRET_BOT=... HESTIA_GW_SECRET_MCP=... \
@@ -46,10 +50,11 @@ sys.path.insert(0, str(REPO / "ioc"))
 
 from caproto import ChannelType  # noqa: E402
 
-from access import (UNKNOWN, People, Person, PolicyError, coerce, parts,  # noqa: E402
-                    verdict, visible, writable_kind)
+from access import (LIGHT_DEV, UNKNOWN, People, Person, PolicyError, coerce,  # noqa: E402
+                    parts, verdict, visible, writable_kind)
 from changelog import Changelog  # noqa: E402
 from pacing import Lane, RateLimiter  # noqa: E402
+import scenes  # noqa: E402
 import screens  # noqa: E402
 
 PUT_TIMEOUT_S = 5.0       # a TV putter waits on the TV (~1-2 s) before it answers
@@ -58,7 +63,7 @@ CA_STALE_S = 30.0         # no good CA read this long -> partly operational
 QUEUE_STUCK_S = 30.0      # a lane's head item waiting this long -> partly operational
 REBUILD_S = 60.0          # no good CA read this long -> rebuild the caproto Context
 # How long each class of device gets to report back before the answer is `unconfirmed` (R7).
-RBV_TIMEOUT_S = {"switch": 5.0, "tv": 8.0, "lcd": 5.0}
+RBV_TIMEOUT_S = {"switch": 5.0, "tv": 8.0, "lcd": 5.0, "light": 3.0, "fan": 4.0}
 
 _CHAR_TYPES = (ChannelType.CHAR, ChannelType.TIME_CHAR)
 
@@ -135,6 +140,12 @@ def readback_for(pv: str, data) -> Readback | None:
             # and the honest answer is then `unconfirmed`)
             return Readback(f"{base}:VOL:RBV", lambda v, b: v is not None and v != b, t, needs_before=True)
         return None                            # KEY:VAL (Samsung keys report nothing), VOL:STEP 0
+    light, fan = LIGHT_DEV.fullmatch(dev), dev.startswith("FAN")
+    if (light or fan) and sig.endswith(":VAL"):
+        t = RBV_TIMEOUT_S["light" if light else "fan"]
+        if sig == "MODE:VAL":
+            return Readback(f"{base}:MODE:RBV", lambda v, _b: str(v).casefold() == str(want).casefold(), t)
+        return Readback(f"{base}:{sig[:-4]}:RBV", lambda v, _b: _as_int(v) == want, t)
     if dev.startswith("LCD"):
         return Readback(f"{base}:STAT",
                         lambda v, _b: str(v) == want or (want == "" and str(v) in ("", "IDLE")),
@@ -158,7 +169,7 @@ class Gateway:
                  rate_limit: int = 20, rate_window_s: float = 60.0, poll_s: float = 1.0,
                  snapshot_dir: str | Path | None = None, snapshot_keep: int = 7,
                  screens_cfg: dict[str, str] | None = None, screen_key: str = "",
-                 shot_limit: int = 30):
+                 shot_limit: int = 30, scenes_path: str | Path | None = None):
         self.names = sorted(set(names))
         self.catalog = set(self.names)
         self.secrets = {s: fe for fe, s in secrets.items() if s}     # secret -> front-end name
@@ -179,6 +190,7 @@ class Gateway:
         self.screens = dict(screens_cfg or {})      # "HES:LR:TV1" -> the TV's capture service URL
         self.screen_key = screen_key
         self.shot_limiter = RateLimiter(shot_limit, 60.0)   # apart from writes: a look isn't an actuation
+        self.scenes = scenes.SceneBook(scenes_path, self.catalog)
 
     # --- policy (re-read whenever the file changes; invalid -> every write refused, R10) ---
     def people(self) -> People | None:
@@ -288,9 +300,12 @@ class Gateway:
 
     # --- writes (R1, R3, R5-R8, R10, R14) -------------------------------------------------------
     def write(self, frontend: str, claim: str | None, pv, value,
-              via: str | None = None) -> tuple[int, dict]:
+              via: str | None = None, label: str | None = None) -> tuple[int, dict]:
+        """`label` is what the changelog records as the front-end (a scene step: "bot:scene:movie");
+        the person is always resolved from the real front-end and claim."""
         people = self.people()
         person = people.resolve(frontend, claim, via) if people else UNKNOWN
+        logged_as = label or frontend
 
         def answer(code: int, verdict_: str, reason: str = "", row: int | None = None, **extra):
             ok = verdict_ in ("confirmed", "sent")
@@ -299,7 +314,7 @@ class Gateway:
 
         def refuse(reason: str, code: int = 403, verdict_: str = "refused"):
             try:
-                row = self.log.record(person, frontend, str(pv), value, verdict_, reason)
+                row = self.log.record(person, logged_as, str(pv), value, verdict_, reason)
             except sqlite3.Error:
                 row = None
             return answer(code, verdict_, reason, row)
@@ -322,7 +337,7 @@ class Gateway:
         if chan is None or not chan.connected:
             return refuse("device offline", 503, "error")
         try:
-            row = self.log.begin(person, frontend, pv, value)   # no log, no action
+            row = self.log.begin(person, logged_as, pv, value)   # no log, no action
         except sqlite3.Error as exc:
             return answer(503, "refused", f"log unavailable, so no action ({exc})")
 
@@ -362,6 +377,43 @@ class Gateway:
         reason = f"{rb.pv} didn't confirm within {rb.timeout:g} s"
         self.log.finish(row, "unconfirmed", reason, rbv, sev, ts)
         return answer(200, "unconfirmed", reason, row, rbv=rbv, severity=sev, put_s=put_s)
+
+    # --- scenes (docs/design/devices-and-scenes.md) -------------------------------------------
+    def scene_list(self, person: Person) -> dict:
+        book, error = self.scenes.load()
+        return {"scenes": [sc.summary() for sc in book.values() if sc.visible_to(person)],
+                "error": error}
+
+    def run_scene(self, frontend: str, claim: str | None, name,
+                  via: str | None = None) -> tuple[int, dict]:
+        """Run a scene as the person who asked: every step is an ordinary write (policy, pacing,
+        readback, log). All steps are checked before any runs (D7); a step that fails doesn't stop
+        the others, and the answer names it (D6)."""
+        person = self.person(frontend, claim, via)
+        book, error = self.scenes.load()
+
+        def refuse(reason: str, code: int = 403):
+            return code, {"ok": False, "verdict": "refused", "scene": name, "error": reason,
+                          "steps": []}
+
+        if error:
+            return refuse(f"scenes unavailable: {error}", 503)
+        scene = book.get(name) if isinstance(name, str) else None
+        if scene is None or not scene.visible_to(person):     # never confirm a hidden scene exists
+            return refuse("no such scene", 404)
+        for step in scene.writes():
+            allowed, why = verdict(person, step.pv)
+            if not allowed:
+                return refuse(f"{step.pv}: {why}")
+        t0 = time.monotonic()
+        answers = scenes.run(scene, lambda st: self.write(
+            frontend, claim, st.pv, st.value, via, label=f"{frontend}:scene:{scene.name}")[1])
+        result = scenes.outcome(answers)
+        return 200, {"ok": result == "ok", "verdict": result, "scene": scene.name,
+                     "steps": answers, "elapsed_s": round(time.monotonic() - t0, 2),
+                     "error": None if result == "ok" else "; ".join(
+                         f"{a['pv']}: {a.get('error') or a['verdict']}" for a in answers
+                         if a["verdict"] not in scenes.DONE)}
 
     # --- screenshots (docs/design/tv-screenshot.md) -------------------------------------------
     def screenshot(self, frontend: str, claim: str | None, tv,
@@ -468,6 +520,8 @@ def make_handler(gw: Gateway):
             if url.path == "/whoami":
                 return self._json({"person": person.name, "owner": person.owner,
                                    "rooms": sorted(person.rooms), "known": person is not UNKNOWN})
+            if url.path == "/scenes":
+                return self._json(gw.scene_list(person))
             if url.path == "/log":
                 try:
                     limit = max(1, min(1000, int(q.get("limit", ["100"])[0])))
@@ -488,7 +542,7 @@ def make_handler(gw: Gateway):
 
         def do_POST(self):
             path = urlparse(self.path).path
-            if path not in ("/write", "/screenshot"):
+            if path not in ("/write", "/screenshot", "/scene"):
                 return self._json({"ok": False, "error": "not found"}, 404)
             try:
                 n = int(self.headers.get("Content-Length", "0"))
@@ -513,6 +567,18 @@ def make_handler(gw: Gateway):
                 print(f"[gateway] {fe} {who}: screenshot {req.get('tv')}: "
                       f"{'captured' if code == 200 else body.get('error')}", flush=True)
                 return self._png(body, extra) if code == 200 else self._json(body, code)
+            if path == "/scene":
+                if fe is None:
+                    return self._json({"ok": False, "verdict": "refused",
+                                       "error": "bad front-end credential"}, 401)
+                user, via = self.headers.get("X-Hestia-User"), self.headers.get(VIA)
+                try:
+                    code, body = gw.run_scene(fe, user, req.get("name"), via=via)
+                except Exception as exc:  # noqa: BLE001
+                    code, body = 500, {"ok": False, "verdict": "error", "error": repr(exc)}
+                print(f"[gateway] {fe} {gw.person(fe, user, via).name}: scene {req.get('name')!r}: "
+                      f"{body.get('verdict')} {body.get('error') or ''}", flush=True)
+                return self._json(body, code)
             pv, value = req.get("pv"), req.get("value")
             if fe is None:                       # R12b: refused AND recorded
                 try:
@@ -545,7 +611,7 @@ def serve(gw: Gateway, bind: str, port: int) -> ThreadingHTTPServer:
 def pv_names() -> list[str]:
     """Every PV the IOCs serve (imported from the IOC modules: one source of truth)."""
     names: list[str] = []
-    for mod in ("puck_ioc", "printer_ioc", "switch_ioc", "tv_ioc"):
+    for mod in ("puck_ioc", "printer_ioc", "switch_ioc", "tv_ioc", "light_ioc", "fan_ioc"):
         try:
             names += __import__(mod).pv_table()
         except Exception as exc:  # noqa: BLE001
@@ -555,7 +621,7 @@ def pv_names() -> list[str]:
 
 def main() -> None:
     env = os.environ.get
-    secrets = {fe: env(f"HESTIA_GW_SECRET_{fe.upper()}", "") for fe in ("web", "bot", "mcp")}
+    secrets = {fe: env(f"HESTIA_GW_SECRET_{fe.upper()}", "") for fe in ("web", "bot", "mcp", "sched")}
     db_path = Path(env("HESTIA_GW_DB", str(HERE / "gateway.db")))
     gw = Gateway(
         policy_path=env("HESTIA_POLICY", str(REPO / "bots" / "policy.yaml")),
@@ -571,6 +637,8 @@ def main() -> None:
         # TV screenshots: "HES:LR:TV1=http://<tv>:18765"; the key the capture service was built with
         screens_cfg=screens.parse_config(env("HESTIA_SCREENS", "")),
         screen_key=env("HESTIA_SCREEN_KEY", ""),
+        # scenes and schedules: private (schedules show routines), gitignored; see scenes.example.yaml
+        scenes_path=env("HESTIA_SCENES", str(REPO / "scenes" / "scenes.yaml")),
     ).start()
     bind, port = env("HESTIA_GW_BIND", "127.0.0.1"), int(env("HESTIA_GW_PORT", "8098"))
     missing = [fe for fe, s in secrets.items() if not s]

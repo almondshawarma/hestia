@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hestia Discord bot: control and query the apartment's PVs from Discord.
 
-Slash commands (`/pv-get`, `/pv-set`, `/control`, `/status`, `/log`) plus free text when
+Slash commands (`/pv-get`, `/pv-set`, `/control`, `/scene`, `/status`, `/log`) plus free text when
 @mentioned ("@Hestia turn on the living room lights"). Every read and write goes through the write
 gateway (gateway/), named by the speaker's Discord user id: the gateway decides what they may see
 and do (bots/policy.yaml `people:`), paces the servos, waits for the readback and logs it. A
@@ -24,7 +24,7 @@ import discord
 from discord import app_commands
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gateway_client import GatewayClient, GatewayDown, describe  # noqa: E402
+from gateway_client import GatewayClient, GatewayDown, describe, describe_scene  # noqa: E402
 from policy import Policy  # noqa: E402
 
 TOKEN = os.environ.get("HESTIA_DISCORD_TOKEN", "")
@@ -169,6 +169,27 @@ async def control(interaction: discord.Interaction):
                                                 ephemeral=True)
         return
     await interaction.response.send_message("**Control a switch** — pick an area:", view=AreaPicker())
+
+
+async def _scene_names(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+    try:
+        found = (await asyncio.to_thread(GW.scenes, interaction.user.id)).get("scenes", [])
+    except GatewayDown:
+        return []
+    return [app_commands.Choice(name=s["title"][:100], value=s["name"]) for s in found
+            if current.lower() in (s["name"] + s["title"]).lower()][:25]
+
+
+@tree.command(name="scene", description="Run a scene (e.g. movie, bedtime)")
+@app_commands.autocomplete(name=_scene_names)
+async def scene(interaction: discord.Interaction, name: str):
+    await interaction.response.defer()
+    try:
+        result = await asyncio.to_thread(GW.scene, interaction.user.id, name)
+    except GatewayDown:
+        await interaction.followup.send(DOWN)
+        return
+    await interaction.followup.send(describe_scene(result)[:1900])
 
 
 @tree.command(name="status", description="Quick apartment snapshot")

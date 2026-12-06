@@ -17,26 +17,35 @@ themselves and move over next; until they do, "one path" holds for the web only.
 ## Rules
 
 1. **Kind.** Only switches (`SW:<LOAD>:VAL`), the TV's everyday controls (`TV<n>:{PWR,MUTE,APP,SRC,KEY}:VAL`,
-   `VOL:STEP`) and LCD messages (`LCD<n>:MSG`) are writable, by anyone. The printer and sensors
+   `VOL:STEP`), LCD messages (`LCD<n>:MSG`), dimmable lights (`{GLOBE,LAMP}<n>:{PWR,BRT}:VAL`) and
+   fans (`FAN<n>:{PWR,SPD,OSC,MODE,TMR}:VAL`) are writable, by anyone who can use the area. The printer and sensors
    are read-only, owners included. A new device class stays read-only until it's added on purpose.
 2. **Area.** Shared areas (anything not `HES:RM<x>:`) are everyone's; a room belongs to the people
    whose `rooms` list it, and to owners. The same rule filters reads and the log.
 3. **Values.** On/off PVs take 0 or 1, `VOL:STEP` at most ±10, text at most 39 bytes, `KEY:VAL` only
-   the generic key names (never raw vendor codes like Samsung's `KEY_FACTORY`).
+   the generic key names (never raw vendor codes like Samsung's `KEY_FACTORY`). `BRT` takes 1–100,
+   `SPD` 1–5, `MODE` normal/natural/sleep/auto, `TMR` 1–12 h: never 0, so a remote write can't cancel
+   a fan's own off timer ([design](../docs/design/devices-and-scenes.md) D9).
 4. **Pacing.** Switch writes start ≥ 3.0 s apart across every front-end, first in first out (two
    servos on one 5 V rail brown out the ESP32). TV keys are spaced by `HESTIA_TV_KEY_GAP_S`. The
    plate firmware should enforce its own interlock too; this is the second layer.
 5. **Rate.** More than `HESTIA_RATE_LIMIT` (20) writes a minute from one person are refused.
 6. **Readback, not echo.** Every write answers `confirmed` (with the readback), `unconfirmed` after
-   the device class's timeout (switch 5 s, TV 8 s, LCD 5 s), `sent` (TV keys report nothing),
+   the device class's timeout (switch 5 s, TV 8 s, LCD 5 s, light 3 s, fan 4 s), `sent` (TV keys
+   report nothing),
    `refused` or `error`, always with the reason.
 7. **Fail closed.** A missing or invalid policy file refuses every write and says why (the file is
    re-read when it changes; no restart needed). No log row, no action.
+8. **Scenes.** A scene is a named list of ordinary writes run as the person who asks; every step is
+   checked before any runs, so a scene can't reach a room its caller can't. Steps between `wait`s
+   run together. Logged per step as `<front-end>:scene:<name>`
+   ([design](../docs/design/devices-and-scenes.md)).
 
 ## API
 
 All JSON (but a screenshot's PNG). Every call but `/health` needs `Authorization: Bearer <front-end secret>`; the user is
-named in `X-Hestia-User` (a Tailscale login, a Discord id, or the person's MCP token).
+named in `X-Hestia-User` (a Tailscale login, a Discord id, the person's MCP token, or, for the
+scheduler (`sched`), the person's name in the policy).
 
 | Call | Answer |
 |---|---|
@@ -44,6 +53,8 @@ named in `X-Hestia-User` (a Tailscale login, a Discord id, or the person's MCP t
 | `GET /whoami` | `{person, owner, rooms, known}` |
 | `POST /write {pv, value}` | `{ok, verdict, pv, value, rbv?, severity?, error, id}` |
 | `POST /screenshot {tv}` | `image/png` (960×540) with `X-Taken-At`, `X-Hestia-Log-Id`; or `{ok: false, verdict, error, id}`. Anyone named who can see the TV's area; 30/min each; logged as `<tv>:SCREEN` ([design](../docs/design/tv-screenshot.md)) |
+| `GET /scenes` | `{scenes: [{name, title, pvs}], error}`: the scenes this person can see |
+| `POST /scene {name}` | `{ok, verdict: ok \| partial \| failed \| refused, scene, steps: [write answers], elapsed_s, error}`; `error` names every step that didn't confirm |
 | `GET /log[?limit=n]` | `{entries: [{id, ts, person, frontend, pv, value, verdict, reason, rbv, rbv_severity, rbv_ts}]}` |
 | `GET /health` | `{status: operational \| partly \| not, reasons: [...]}` |
 
@@ -58,7 +69,8 @@ HESTIA_POLICY=bots/policy.yaml HESTIA_GW_SECRET_WEB=dev \
 
 Env: `HESTIA_POLICY`, `HESTIA_GW_DB` (SQLite file, default `gateway/gateway.db`),
 `HESTIA_GW_BIND` (default `127.0.0.1`), `HESTIA_GW_PORT` (8098),
-`HESTIA_GW_SECRET_{WEB,BOT,MCP}`, `HESTIA_SWITCH_GAP_S` (3.0), `HESTIA_TV_KEY_GAP_S` (1.0, a
+`HESTIA_GW_SECRET_{WEB,BOT,MCP,SCHED}`, `HESTIA_SCENES` (default `scenes/scenes.yaml`, gitignored;
+see `scenes/scenes.example.yaml`), `HESTIA_SWITCH_GAP_S` (3.0), `HESTIA_TV_KEY_GAP_S` (1.0, a
 placeholder until the key-timing experiment), `HESTIA_RATE_LIMIT` (20/min),
 `HESTIA_GW_SNAPSHOTS` (default `snapshots/` next to the log; empty turns it off),
 `HESTIA_GW_SNAPSHOT_KEEP` (7), `HESTIA_SCREENS` (`HES:LR:TV1=http://<tv>:18765`, comma-separated;

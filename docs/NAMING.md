@@ -56,10 +56,10 @@ their `HES:RM<x>:*` (see ACCESS below).
 | `RAD`      | Geiger / scintillator          | sensor   |
 | `PWR`      | power / energy (CT clamp)      | sensor   |
 | `LEAK`     | water-leak                     | sensor   |
-| `LAMP`     | mains lamp (Shelly/Kasa)       | actuator |
-| `GLOBE`    | low-voltage LED string (PWM)   | actuator |
+| `LAMP`     | dimmable mains lamp (Kasa, …)  | actuator |
+| `GLOBE`    | string / globe lights (a smart dimmer plug, or PWM) | actuator |
 | `SW`       | wall-switch flipper (servo)    | actuator |
-| `FAN`      | ceiling fan                    | actuator |
+| `FAN`      | tower / pedestal fan (a ceiling fan on a wall switch is `SW:FAN`) | actuator |
 | `CURTAIN`  | motorized curtain (traverse)   | actuator |
 | `BLIND`    | Venetian tilt axis             | actuator |
 | `HUMID`    | humidifier (via plug)          | actuator |
@@ -91,7 +91,12 @@ their `HES:RM<x>:*` (see ACCESS below).
 |----------|--------------------------------------------|--------|
 | `VAL`    | commanded setpoint (on/off, %, position)   | write  |
 | `RBV`    | **read-back value** — the real state       | read   |
-| `BRT`    | brightness setpoint (0–100)                | write  |
+| `BRT`    | brightness 1–100 % on the light's calibrated range (`BRT:VAL`/`BRT:RBV`) | write/read |
+| `LVL`    | a dimmer's own level 1–100, before the curve (for calibration) | read |
+| `SPD`    | fan speed 1–`SPD:MAX` (`:VAL`/`:RBV`)      | write/read |
+| `OSC`    | oscillation, 1 = on (`:VAL`/`:RBV`)        | write/read |
+| `MODE`   | fan mode: `normal`/`natural`/`sleep`/`auto` (`:VAL`/`:RBV`) | write/read |
+| `TMR`    | a device's own off timer, hours (`:VAL` 1–12; `:RBV` 0 = none) | write/read |
 | `MSG`    | free-form text to display (string)         | write  |
 | `VOL`    | volume, absolute 0–100 (`VOL:VAL`/`VOL:RBV`) | write/read |
 | `STEP`   | signed relative nudge (`VOL:STEP` +3 = three up) | write |
@@ -125,7 +130,8 @@ a thin file per plate; `ioc/switch_ioc.py` serves the PVs (a `SWITCHES` map of a
 ```
 HES:LR:BME1:TEMP        living-room temperature
 HES:RMB:CO2:PPM         CO₂ in room B
-HES:RMB:GLOBE1:BRT      room B's globe lights, brightness setpoint 0–100
+HES:RMB:GLOBE1:BRT:VAL  room B's globe lights, brightness setpoint 1–100 %
+HES:RMB:FAN1:SPD:RBV    room B's tower fan, the speed it reports
 HES:RMB:CURTAIN1:VAL    curtain setpoint 0–100 %  (write)
 HES:RMB:CURTAIN1:RBV    curtain actual position   (read — trust this one)
 HES:RMB:SW:FAN:VAL      room B's fan flipper / :RBV echoes the servo's state
@@ -159,7 +165,7 @@ Because private rooms are prefixed `HES:RM<x>:`, access control is one area rule
 read and write, for every front-end (web, Discord, MCP):
 
 - **kind first:** only some kinds of PV are writable at all (switch setpoints, the TV's everyday
-  controls, LCD messages). Sensors and the printer stay read-only for everyone until a device class
+  controls, LCD messages, dimmable lights, fans). Sensors and the printer stay read-only for everyone until a device class
   is added to `gateway/access.py` on purpose, by PR.
 - **shared areas** (`LR`, `KI`, …): everyone can read them and write the writable kinds.
 - **a room** `HES:RMx:*`: the people whose `rooms` list it in the policy's `people:` section, and
