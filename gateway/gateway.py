@@ -19,7 +19,9 @@ who the user is in `X-Hestia-User`: a tailscale login, a Discord id, or the pers
     GET  /whoami            the person the claim resolves to
     POST /write {pv,value}  -> verdict confirmed | unconfirmed | sent | refused | error  (R7)
     GET  /log[?limit=n]     changelog entries the person may see                       (R9)
-    POST /screenshot {tv}   -> a PNG of what that TV shows now, logged  (docs/design/tv-screenshot.md)
+    POST /snapshot {device} -> a picture of it now, logged: a TV's screen (PNG) or a device's own
+                            camera (JPEG, the printer's)   (tv-screenshot.md, printer-jobs.md)
+    POST /screenshot {tv}   -> the same for a TV only (the route the TV design baselined)
     GET  /scenes            scenes the person can see (docs/design/devices-and-scenes.md)
     POST /scene {name}      run one: every step an ordinary write as this person
                             -> verdict ok | partial | failed | refused, with each step's answer
@@ -55,6 +57,7 @@ from access import (LIGHT_DEV, UNKNOWN, People, Person, PolicyError, coerce,  # 
 from changelog import Changelog  # noqa: E402
 from pacing import Lane, RateLimiter  # noqa: E402
 import scenes  # noqa: E402
+import cameras  # noqa: E402
 import screens  # noqa: E402
 
 PUT_TIMEOUT_S = 5.0       # a TV putter waits on the TV (~1-2 s) before it answers
@@ -169,7 +172,8 @@ class Gateway:
                  rate_limit: int = 20, rate_window_s: float = 60.0, poll_s: float = 1.0,
                  snapshot_dir: str | Path | None = None, snapshot_keep: int = 7,
                  screens_cfg: dict[str, str] | None = None, screen_key: str = "",
-                 shot_limit: int = 30, scenes_path: str | Path | None = None):
+                 shot_limit: int = 30, scenes_path: str | Path | None = None,
+                 cameras_cfg: dict[str, str] | None = None):
         self.names = sorted(set(names))
         self.catalog = set(self.names)
         self.secrets = {s: fe for fe, s in secrets.items() if s}     # secret -> front-end name
@@ -189,6 +193,7 @@ class Gateway:
         self.snapshot_keep = snapshot_keep
         self.screens = dict(screens_cfg or {})      # "HES:LR:TV1" -> the TV's capture service URL
         self.screen_key = screen_key
+        self.cameras = dict(cameras_cfg or {})      # "HES:LR:PRINT1" -> the device's MJPEG URL
         self.shot_limiter = RateLimiter(shot_limit, 60.0)   # apart from writes: a look isn't an actuation
         self.scenes = scenes.SceneBook(scenes_path, self.catalog)
 
@@ -296,7 +301,11 @@ class Gateway:
         return {"server_time": time.time(), "pvs": pvs,
                 "writable": sorted(n for n in self.names if writable_kind(n) and visible(person, n)
                                    and (only is None or n in only)),
-                "person": person.name, "owner": person.owner}
+                "person": person.name, "owner": person.owner,
+                # devices this person may take a picture of (only a named person may: R9's log row)
+                "snapshots": [] if person is UNKNOWN else sorted(
+                    d for d in {*self.screens, *self.cameras} if visible(person, f"{d}:CAM")
+                    and (only is None or any(n.startswith(d + ":") for n in only)))}
 
     # --- writes (R1, R3, R5-R8, R10, R14) -------------------------------------------------------
     def write(self, frontend: str, claim: str | None, pv, value,
@@ -415,50 +424,68 @@ class Gateway:
                          f"{a['pv']}: {a.get('error') or a['verdict']}" for a in answers
                          if a["verdict"] not in scenes.DONE)}
 
-    # --- screenshots (docs/design/tv-screenshot.md) -------------------------------------------
+    # --- pictures: a TV's screen (docs/design/tv-screenshot.md) or a device's camera -----------
     def screenshot(self, frontend: str, claim: str | None, tv,
                    via: str | None = None, capture=screens.capture) -> tuple[int, dict | bytes, dict]:
-        """(HTTP code, PNG bytes or a JSON error, extra headers). Anyone who can see the TV's area
-        may capture (Aman, 2026-12-05), but only as a named person: every capture is one changelog
-        row under their name, visible by the same rule as any other entry. Never cached or stored."""
+        """POST /screenshot {tv}: a TV only, answered exactly as the TV design baselined it."""
+        return self.snapshot(frontend, claim, tv, via=via, capture=capture, tv_only=True)
+
+    def snapshot(self, frontend: str, claim: str | None, device, via: str | None = None,
+                 capture=screens.capture, grab=cameras.capture,
+                 tv_only: bool = False) -> tuple[int, dict | bytes, dict]:
+        """(HTTP code, image bytes or a JSON error, extra headers incl. Content-Type). Anyone who
+        can see the device's area may look (Aman, 2026-12-05 for the TV; the printer's camera sees
+        only inside its enclosure), but only as a named person: every picture is one changelog row
+        under their name (`<device>:SCREEN` or `:CAM`), visible by the same rule as any other
+        entry. Never cached or stored."""
         people = self.people()
         person = people.resolve(frontend, claim, via) if people else UNKNOWN
-        pv = f"{tv}:SCREEN" if isinstance(tv, str) else "?"
+        is_screen = isinstance(device, str) and device in self.screens
+        pv = f"{device}:{'SCREEN' if is_screen or tv_only else 'CAM'}" if isinstance(device, str) else "?"
+        field = "tv" if tv_only else "device"
 
         def refuse(reason: str, code: int = 403, verdict_: str = "refused"):
             try:
                 row = self.log.record(person, frontend, pv, None, verdict_, reason)
             except sqlite3.Error:
                 row = None
-            return code, {"ok": False, "verdict": verdict_, "tv": tv, "error": reason, "id": row}, {}
+            return code, {"ok": False, "verdict": verdict_, field: device, "error": reason, "id": row}, {}
 
         if people is None:
             return refuse(f"control unavailable: policy invalid ({self.policy_error})", 503)
-        if person is UNKNOWN:            # before anything that says which TVs can be captured
-            return refuse("captures are logged under a name: you're not in the policy")
-        if not isinstance(tv, str) or len(parts(tv)) != 3:
-            return refuse("tv must be a device prefix like HES:LR:TV1", 400)
+        if person is UNKNOWN:            # before anything that says which devices have a picture
+            return refuse("pictures are logged under a name: you're not in the policy")
+        if not isinstance(device, str) or len(parts(device)) != 3:
+            return refuse(f"{field} must be a device prefix like "
+                          f"{'HES:LR:TV1' if tv_only else 'HES:LR:PRINT1'}", 400)
         if not visible(person, pv):
-            return refuse(f"{parts(tv)[1]} is not one of your areas")
-        if tv not in self.screens:
-            return refuse("no screen capture for this TV", 404)
+            return refuse(f"{parts(device)[1]} is not one of your areas")
+        if not is_screen and (tv_only or device not in self.cameras):
+            return refuse("no screen capture for this TV" if tv_only
+                          else "no camera or screen capture for this device", 404)
         if not self.shot_limiter.allow(person.name, time.monotonic()):
-            return refuse(f"rate limit: over {self.shot_limiter.limit} screenshots a minute", 429)
+            return refuse(f"rate limit: over {self.shot_limiter.limit} pictures a minute", 429)
         try:
-            row = self.log.begin(person, frontend, pv, None)     # no log, no capture
+            row = self.log.begin(person, frontend, pv, None)     # no log, no picture
         except sqlite3.Error as exc:
             return 503, {"ok": False, "verdict": "refused", "error": f"log unavailable ({exc})"}, {}
         try:
-            png, taken = capture(self.screens[tv], self.screen_key)
-        except screens.ScreenUnavailable as exc:
+            if is_screen:
+                img, taken = capture(self.screens[device], self.screen_key)
+                ctype = "image/png"
+            else:
+                img, taken = grab(self.cameras[device])
+                ctype = "image/jpeg"
+        except (screens.ScreenUnavailable, cameras.CameraUnavailable) as exc:
             self.log.finish(row, "error", str(exc))
-            return 503, {"ok": False, "verdict": "error", "tv": tv, "error": str(exc), "id": row}, {}
+            return 503, {"ok": False, "verdict": "error", field: device, "error": str(exc), "id": row}, {}
         except Exception as exc:  # noqa: BLE001
             self.log.finish(row, "error", f"capture failed: {exc!r}")
-            return 502, {"ok": False, "verdict": "error", "tv": tv, "error": f"capture failed: {exc!r}",
-                         "id": row}, {}
+            return 502, {"ok": False, "verdict": "error", field: device,
+                         "error": f"capture failed: {exc!r}", "id": row}, {}
         self.log.finish(row, "captured")
-        return 200, png, {"X-Taken-At": f"{taken:.3f}", "X-Hestia-Log-Id": str(row)}
+        return 200, img, {"Content-Type": ctype, "X-Taken-At": f"{taken:.3f}",
+                          "X-Hestia-Log-Id": str(row)}
 
     # --- self-status (R16) ----------------------------------------------------------------------
     def health(self) -> dict:
@@ -530,19 +557,18 @@ def make_handler(gw: Gateway):
                 return self._json({"entries": gw.log.entries(person, limit)})
             return self._json({"ok": False, "error": "not found"}, 404)
 
-        def _png(self, png: bytes, headers: dict):
+        def _image(self, img: bytes, headers: dict):
             self.send_response(200)
-            self.send_header("Content-Type", "image/png")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(png)))
-            for k, v in headers.items():
+            self.send_header("Content-Length", str(len(img)))
+            for k, v in headers.items():                  # Content-Type, X-Taken-At, X-Hestia-Log-Id
                 self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(png)
+            self.wfile.write(img)
 
         def do_POST(self):
             path = urlparse(self.path).path
-            if path not in ("/write", "/screenshot", "/scene"):
+            if path not in ("/write", "/screenshot", "/snapshot", "/scene"):
                 return self._json({"ok": False, "error": "not found"}, 404)
             try:
                 n = int(self.headers.get("Content-Length", "0"))
@@ -554,19 +580,21 @@ def make_handler(gw: Gateway):
             except ValueError as exc:
                 return self._json({"ok": False, "error": f"bad request: {exc}"}, 400)
             fe = self._frontend()
-            if path == "/screenshot":
+            if path in ("/screenshot", "/snapshot"):
                 if fe is None:
                     return self._json({"ok": False, "verdict": "refused",
                                        "error": "bad front-end credential"}, 401)
                 user, via = self.headers.get("X-Hestia-User"), self.headers.get(VIA)
+                device = req.get("tv") if path == "/screenshot" else req.get("device")
                 try:
-                    code, body, extra = gw.screenshot(fe, user, req.get("tv"), via=via)
+                    code, body, extra = (gw.screenshot(fe, user, device, via=via) if path == "/screenshot"
+                                         else gw.snapshot(fe, user, device, via=via))
                 except Exception as exc:  # noqa: BLE001
                     code, body, extra = 500, {"ok": False, "verdict": "error", "error": repr(exc)}, {}
                 who = gw.person(fe, user, via).name
-                print(f"[gateway] {fe} {who}: screenshot {req.get('tv')}: "
+                print(f"[gateway] {fe} {who}: {path[1:]} {device}: "
                       f"{'captured' if code == 200 else body.get('error')}", flush=True)
-                return self._png(body, extra) if code == 200 else self._json(body, code)
+                return self._image(body, extra) if code == 200 else self._json(body, code)
             if path == "/scene":
                 if fe is None:
                     return self._json({"ok": False, "verdict": "refused",
@@ -637,6 +665,8 @@ def main() -> None:
         # TV screenshots: "HES:LR:TV1=http://<tv>:18765"; the key the capture service was built with
         screens_cfg=screens.parse_config(env("HESTIA_SCREENS", "")),
         screen_key=env("HESTIA_SCREEN_KEY", ""),
+        # device cameras: "HES:LR:PRINT1=http://<printer>:8080/" (MJPEG, no key on the printer's)
+        cameras_cfg=cameras.parse_config(env("HESTIA_CAMERAS", "")),
         # scenes and schedules: private (schedules show routines), gitignored; see scenes.example.yaml
         scenes_path=env("HESTIA_SCENES", str(REPO / "scenes" / "scenes.yaml")),
     ).start()
@@ -645,7 +675,7 @@ def main() -> None:
     print(f"[gateway] {len(gw.names)} PVs; serving {bind}:{port}; front-ends "
           f"{sorted(gw.secrets.values()) or 'NONE'}"
           f"{f' (no secret for {missing}: they get 401)' if missing else ''}; "
-          f"screens {sorted(gw.screens) or 'none'}; "
+          f"screens {sorted(gw.screens) or 'none'}; cameras {sorted(gw.cameras) or 'none'}; "
           f"EPICS_CA_ADDR_LIST={env('EPICS_CA_ADDR_LIST', '(default)')}", flush=True)
     serve(gw, bind, port).serve_forever()
 

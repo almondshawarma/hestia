@@ -209,3 +209,34 @@ def test_tv_screenshot_comes_back_as_an_image(remote):
     assert "HES:LR:TV1" in res.content[0].text
     row = gw.log.entries(gw.person("web", "olive@example"), 1)[0]
     assert (row["person"], row["frontend"], row["verdict"]) == ("rami", "mcp", "captured")
+
+
+# --- snapshot: the printer's camera as a JPEG image, same rules -----------------------------------
+def test_printer_snapshot_comes_back_as_a_jpeg(remote):
+    import anyio
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+    pytest.importorskip("PIL")
+    from test_snapshot import FakeCamera
+    gw, url = remote
+    cam = FakeCamera()
+    gw.cameras = {"HES:LR:PRINT1": cam.url}
+
+    async def go():
+        async with streamablehttp_client(url, headers=headers(TOKENS["rami"], "rami@example")) as (r, w, _):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                ok = await s.call_tool("snapshot", {"device": "HES:LR:PRINT1"})
+                bad = await s.call_tool("snapshot", {"device": "HES:LR:BME1"})
+                return ok, bad
+    try:
+        ok, bad = anyio.run(go)
+    finally:
+        cam.close()
+        gw.cameras = {}
+    assert [c.type for c in ok.content] == ["text", "image"] and ok.content[1].mimeType == "image/jpeg"
+    assert "HES:LR:PRINT1" in ok.content[0].text
+    assert "no camera" in json.loads(bad.content[0].text)["error"]
+    row = gw.log.entries(gw.person("web", "olive@example"), 2)[1]
+    assert (row["person"], row["frontend"], row["pv"], row["verdict"]) == (
+        "rami", "mcp", "HES:LR:PRINT1:CAM", "captured")

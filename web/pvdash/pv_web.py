@@ -35,6 +35,7 @@ SECRET = os.environ.get("HESTIA_GW_SECRET_WEB", "")
 # connection (it retries the SYN), so give up on connecting a little sooner than the budget.
 CONNECT_S = 1.5
 ANSWER_S = 90.0        # a switch write can wait out a queue of others, 3 s apart, plus its readback
+SHOT_S = 15.0          # a picture takes ~0.2 s; the gateway gives up on a dead device in 5
 
 _snapshots: dict[str, dict] = {}       # login -> the last /pvs answer that person was shown
 _snap_lock = threading.Lock()
@@ -61,6 +62,30 @@ def gateway(method: str, path: str, login: str | None, body: dict | None = None)
         r = conn.getresponse()
         return r.status, json.loads(r.read() or b"{}")
     except (OSError, http.client.HTTPException, ValueError) as exc:
+        raise GatewayDown(str(exc)) from None
+    finally:
+        conn.close()
+
+
+def gateway_picture(login: str | None, device) -> tuple[int, str, bytes, dict]:
+    """POST /snapshot: (status, content type, body, the X- headers to pass on). The body is the
+    image, or the gateway's JSON reason. Raises GatewayDown."""
+    conn = http.client.HTTPConnection(GATEWAY.hostname or "127.0.0.1", GATEWAY.port or 80,
+                                      timeout=CONNECT_S)
+    try:
+        try:
+            conn.connect()
+        except OSError as exc:
+            raise GatewayDown(str(exc)) from None
+        conn.sock.settimeout(SHOT_S)
+        headers = {"Authorization": f"Bearer {SECRET}", "Content-Type": "application/json"}
+        if login:
+            headers["X-Hestia-User"] = login
+        conn.request("POST", "/snapshot", body=json.dumps({"device": device}), headers=headers)
+        r = conn.getresponse()
+        extra = {k: r.getheader(k) for k in ("X-Taken-At", "X-Hestia-Log-Id") if r.getheader(k)}
+        return r.status, r.getheader("Content-Type") or "application/json", r.read(), extra
+    except (OSError, http.client.HTTPException) as exc:
         raise GatewayDown(str(exc)) from None
     finally:
         conn.close()
@@ -119,13 +144,22 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(body)
 
     def do_POST(self):
-        if urlparse(self.path).path.rstrip("/") != "/api/put":
+        path = urlparse(self.path).path.rstrip("/")
+        if path not in ("/api/put", "/api/snapshot"):
             return self.send_error(404)
         try:
             n = int(self.headers.get("Content-Length", "0"))
             req = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+            if not isinstance(req, dict):
+                raise ValueError
         except ValueError:
             return self._json({"ok": False, "error": "bad request"}, 400)
+        if path == "/api/snapshot":
+            try:
+                code, ctype, body, extra = gateway_picture(login_of(self.headers), req.get("device"))
+            except GatewayDown:
+                return self._json({"ok": False, "verdict": "error", "error": "control unavailable"}, 503)
+            return self._send(body, ctype, code, extra)
         try:
             code, body = gateway("POST", "/write", login_of(self.headers),
                                  {"pv": req.get("pv"), "value": req.get("value")})
@@ -136,11 +170,13 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, obj, code: int = 200):
         self._send(json.dumps(obj).encode(), "application/json", code)
 
-    def _send(self, body: bytes, ctype: str, code: int = 200):
+    def _send(self, body: bytes, ctype: str, code: int = 200, extra: dict | None = None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 

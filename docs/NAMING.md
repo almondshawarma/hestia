@@ -111,7 +111,10 @@ their `HES:RM<x>:*` (see ACCESS below).
 | `MOVN`   | moving flag                                | read   |
 | `HOMED`  | axis has been homed                        | read   |
 | `ALM`    | alarm active                               | read   |
-| `STAT`   | free-form status string                    | read   |
+| `STAT`   | status string; a device class may fix its words (the printer: `STATES` in `ioc/printer_ioc.py`) | read |
+| `SUBSTAT`| the raw vendor state code `STAT` is derived from | read |
+| `JOB`    | the job a device is running, full name (a long string, not cut at 40) | read |
+| `TASKID` | the device's own id for the current job (new per start) | read |
 
 ### Switch flippers (`SW`)
 
@@ -140,6 +143,7 @@ HES:KI:SW:STOVE:VAL     kitchen light by the stove
 HES:LR:LCD1:MSG         flash text on the living-room puck's LCD  (write — string)
 HES:LR:LCD1:STAT        what that LCD reports it is showing        (read  — trust this one)
 HES:LR:PRINT1:PROG      3D-print job progress % (printer is in the living room)  (read)
+HES:LR:PRINT1:STAT      idle | heating | leveling | printing | paused | complete | …  (read)
 HES:LR:PRINT1:NOZ:VAL   nozzle setpoint / :RBV measured / :TGT active target  (write/read/read)
 HES:LR:PRINT1:CMD:VAL   job control: pause | resume | stop         (write)
 HES:BA:LEAK1:ALM        bathroom leak alarm

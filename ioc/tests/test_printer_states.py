@@ -1,0 +1,98 @@
+"""The printer IOC's STAT comes from the CC2's own state codes, and the sim walks the same codes.
+
+    python -m pytest ioc
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+os.environ["HESTIA_PRINTER_AREA"] = "LR"        # forced, so a contributor's env can't move the PVs
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import pytest  # noqa: E402
+
+import printer_ioc as p  # noqa: E402
+
+# A real CC2 status, as the deployed IOC logged it mid-print (2026-12-06); job name made neutral.
+LIVE_RAW = {
+    "CurrentStatus": [2], "TempOfNozzle": 219, "TempTargetNozzle": 220, "TempOfHotbed": 54,
+    "TempTargetHotbed": 55, "TempOfBox": 31, "TempTargetBox": 0,
+    "CurrentFanSpeed": {"ModelFan": 227, "AuxiliaryFan": 0, "BoxFan": 25},
+    "LightStatus": {"SecondLight": 1}, "TimeLapseStatus": 0,
+    "PrintInfo": {"Status": 13, "Filename": "ECC2_0.4_a_part_with_a_long_descriptive_name_Elegoo PLA+_0.16_5h44m.gcode",
+                  "CurrentLayer": 275, "TotalLayer": None, "Progress": 93,
+                  "TaskId": "de1e975c-fcd5-4cd6-a317-2ca816b4df56"},
+    "_cc2": {"speed_mode": 1, "machine_status": 2, "sub_status": 2075, "sub_status_reason_code": 0,
+             "filament_detected": 1, "remaining_time_sec": 1320, "exception_status": []},
+}
+
+
+def live_status():
+    pi = LIVE_RAW["PrintInfo"]
+    return SimpleNamespace(
+        temp_nozzle=219, temp_nozzle_target=220, temp_bed=54, temp_bed_target=55, temp_chamber=31,
+        progress=pi["Progress"], filename=pi["Filename"], raw=LIVE_RAW, state=13,
+        print_info=SimpleNamespace(current_layer=pi["CurrentLayer"], total_layer=pi["TotalLayer"]))
+
+
+def pushed(st):
+    _pvdb, g = p.build()
+    asyncio.run(p._push_status(g, st))
+    return g
+
+
+@pytest.mark.parametrize("machine,sub,want", [
+    (1, 0, "idle"), (0, 0, "idle"),
+    (2, 1405, "heating"), (2, 2801, "homing"), (2, 2901, "leveling"), (2, 2075, "printing"),
+    (2, 2501, "pausing"), (2, 2502, "paused"), (2, 2505, "paused"), (2, 2401, "resuming"),
+    (2, 2503, "stopping"), (2, 2504, "stopped"), (2, 2077, "complete"),
+    (3, 1133, "filament"), (5, 0, "leveling"), (6, 0, "error"),
+])
+def test_each_known_code_has_its_word(machine, sub, want):
+    assert p.state_word(machine, sub) == want
+    assert want in p.STATES
+
+
+@pytest.mark.parametrize("machine,sub", [(2, 9999), (2, 0), (7, 0), (None, None)])
+def test_an_unknown_code_is_shown_not_guessed(machine, sub):
+    """'printing' for a code nobody has seen could hide a pause or a finished job."""
+    assert p.state_word(machine, sub) == f"state:{machine}/{sub}"
+
+
+def test_a_loaded_filename_no_longer_means_printing():
+    st = live_status()
+    st.raw = {**LIVE_RAW, "_cc2": {**LIVE_RAW["_cc2"], "sub_status": 2077}}
+    assert pushed(st).stat.value == "complete"
+
+
+def test_the_live_payload_maps_cleanly():
+    g = pushed(live_status())
+    assert g.stat.value == "printing"
+    assert g.substat.value == 2075
+    assert g.taskid.value == "de1e975c-fcd5-4cd6-a317-2ca816b4df56"
+    assert g.job.value == LIVE_RAW["PrintInfo"]["Filename"]            # whole, not cut at 40
+    assert len(g.job.value) > 40
+    assert g.prog.value == 93.0 and g.eta.value == 1320
+
+
+def test_the_sim_walks_every_phase_in_order_then_idles():
+    seen, t = [], 0.0
+    end = sum(ph[1] for ph in p.SIM_PHASES) + 10
+    while t < end:
+        codes = p.sim_status(t).raw["_cc2"]
+        word = p.state_word(codes["machine_status"], codes["sub_status"])
+        if not seen or seen[-1] != word:
+            seen.append(word)
+        t += 0.5
+    assert seen == ["heating", "homing", "leveling", "printing", "complete", "idle"]
+
+
+def test_the_sim_goes_through_the_real_mapping():
+    g = pushed(p.sim_status(60.0))                      # mid-print
+    assert g.stat.value == "printing" and g.job.value == p.SIM_JOB and len(p.SIM_JOB) > 40
+    idle = pushed(p.sim_status(1e6))
+    assert idle.stat.value == "idle" and idle.job.value == "" and idle.prog.value == 0.0

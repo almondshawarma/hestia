@@ -16,6 +16,9 @@ useful when the gateway is down. It has no Channel Access client of its own.
   - `POST /api/put {pv,value}` → the gateway's `/write`. The answer says `confirmed` (with the
     readback), `unconfirmed`, `sent`, `refused` or `error`, with a reason. With the gateway down:
     `503 control unavailable` within 2 s.
+  - `POST /api/snapshot {device}` → the gateway's `/snapshot`: the picture itself (`image/png` for
+    a TV's screen, `image/jpeg` for the printer's camera) with `X-Taken-At`, or the gateway's JSON
+    reason. With the gateway down: `503 control unavailable`.
   - `GET /api/log` → the changelog entries this person may see. `GET /api/whoami` → login, owner.
 - `index.html`: polls `/api/pvs` every 1.5 s and renders PVs grouped by device. Writable PVs sit at
   the top of their card as controls, drawn by signal name: a `:VAL`/`:RBV` pair is a toggle
@@ -27,6 +30,11 @@ useful when the gateway is down. It has no Channel Access client of its own.
   / `TMR:MAX`, with no timer "cancel" (only the fan's button may cancel it, design D9). **Every control shows the readback, never its own command**, and a readback whose IOC
   says INVALID shows "—" instead of a stale 0. MINOR (last-known) values are tinted amber.
   "Recent commands" shows the log; hover a row for the reason.
+- **Pictures.** A card whose device has a screen or a camera (the TV, the printer) gets a
+  `SCREEN`/`CAM` bar with a button that takes one fresh picture and shows it in the card (click it
+  for full size). It's drawn only for the devices the gateway lists in `snapshots`, which is empty
+  for an unnamed visitor, since every picture is a log row under someone's name. Nothing refreshes
+  by itself: each look is a click, and counts against the person's 30 a minute.
 
 ## Who sees what
 

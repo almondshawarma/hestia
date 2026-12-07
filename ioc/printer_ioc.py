@@ -30,6 +30,7 @@ import asyncio
 import json
 import os
 import time
+from types import SimpleNamespace
 
 from caproto import ChannelType
 from caproto.server import PVGroup, pvproperty, run
@@ -40,6 +41,12 @@ AREA = os.environ.get("HESTIA_PRINTER_AREA", "LR")   # printer is in the living 
 INDEX = 1
 DEFAULT_HOST = os.environ.get("HESTIA_PRINTER_HOST", "192.168.8.223")
 POLL_S = 2.0
+
+
+def _long_string(name: str, doc: str, **kw):
+    """CA STRING is capped at 40 chars (a slicer's job name runs past it); a CHAR waveform isn't."""
+    return pvproperty(value="", name=name, dtype=ChannelType.CHAR, max_length=256,
+                      string_encoding="utf-8", read_only=True, doc=doc, **kw)
 
 
 class Printer(PVGroup):
@@ -54,7 +61,11 @@ class Printer(PVGroup):
     """
     # --- reads ---
     stat   = pvproperty(value="idle", name="STAT", dtype=ChannelType.STRING, read_only=True,
-                        doc="machine state (idle/printing/…; raw code shown as state:<n> until mapped)")
+                        doc="state: one of STATES, or state:<machine>/<sub> for a code not mapped yet")
+    substat = pvproperty(value=0, name="SUBSTAT", read_only=True,
+                         doc="raw CC2 sub_status code (what STAT is derived from; archived)")
+    taskid = pvproperty(value="", name="TASKID", dtype=ChannelType.STRING, read_only=True,
+                        doc="the printer's id for the current job (a new one per start)")
     prog   = pvproperty(value=0.0, name="PROG", units="%", precision=1, read_only=True)
     noz_rbv = pvproperty(value=0.0, name="NOZ:RBV", units="degC", precision=1, read_only=True,
                          doc="measured nozzle temperature")
@@ -68,7 +79,7 @@ class Printer(PVGroup):
     layer   = pvproperty(value=0, name="LAYER", read_only=True)
     layers  = pvproperty(value=0, name="LAYERS", read_only=True)
     eta     = pvproperty(value=0, name="ETA", units="s", read_only=True, doc="time remaining")
-    job     = pvproperty(value="", name="JOB", dtype=ChannelType.STRING, read_only=True)
+    job     = _long_string("JOB", "file being printed, full name")
     spd_rbv = pvproperty(value="", name="SPD:RBV", dtype=ChannelType.STRING, read_only=True,
                          doc="active print speed mode (silent/balanced/sport/ludicrous)")
     fan     = pvproperty(value=0.0, name="FAN", units="%", precision=0, read_only=True,
@@ -158,19 +169,37 @@ def pv_table() -> list[str]:
     return sorted(group.pvdb)
 
 
-# CC2 machine_status code -> word (confirmed on live hardware: 1=idle, 2=printing). Extend as we
-# observe paused/error states (the raw code shows as state:<n> until then).
-_MACHINE_STATE = {1: "idle", 2: "printing"}
+# CC2 state codes -> STAT. machine_status says what the printer is doing; while it runs a job (2),
+# sub_status says which phase. Source: pycentauri 0.9.1's cc2.py mapping (observed, not from an
+# Elegoo document), plus 2075 seen here mid-print (2026-12-06). Not yet checked against our printer
+# through a full print: docs/design/printer-jobs.md §8 Q4. A code not in these tables shows as
+# state:<machine>/<sub> instead of a guess: "printing" for an unknown code could hide a pause or a
+# finished job, and those are what a notification acts on. Map it here once it's been seen.
+STATES = ("idle", "heating", "homing", "leveling", "printing", "pausing", "paused", "resuming",
+          "stopping", "stopped", "complete", "filament", "error")
+_MACHINE = {0: "idle", 1: "idle", 3: "filament", 4: "filament", 5: "leveling", 6: "error"}
+_JOB_PHASE = {
+    1045: "heating", 1096: "heating", 1405: "heating", 1906: "heating",
+    2801: "homing", 2802: "homing", 2901: "leveling", 2902: "leveling",
+    2075: "printing",
+    2501: "pausing", 2502: "paused", 2505: "paused", 2401: "resuming",
+    2503: "stopping", 2504: "stopped", 2077: "complete",
+}
 _SPEED_NAME = {v: k for k, v in {"silent": 0, "balanced": 1, "sport": 2, "ludicrous": 3}.items()}
 
 
+def state_word(machine_status, sub_status) -> str:
+    """STAT from the CC2's two codes: a word from STATES, or state:<m>/<s> if not mapped yet."""
+    word = _JOB_PHASE.get(sub_status) if machine_status == 2 else _MACHINE.get(machine_status)
+    return word or f"state:{machine_status}/{sub_status}"
+
+
 def _state_str(st) -> str:
-    """Best-effort human state from a pycentauri Status."""
-    pi = getattr(st, "print_info", None)
-    if pi and (getattr(pi, "filename", "") or (pi.total_layer or 0)):
-        return "printing"  # a job is loaded/running; refine sub-states once observed
-    ms = getattr(st, "state", None)
-    return _MACHINE_STATE.get(ms, f"state:{ms}")
+    """STAT from a pycentauri Status: its CC2 codes when present, else its generic state."""
+    cc = (st.raw or {}).get("_cc2") if isinstance(getattr(st, "raw", None), dict) else None
+    if cc and "machine_status" in cc:
+        return state_word(cc.get("machine_status"), cc.get("sub_status"))
+    return f"state:{getattr(st, 'state', None)}"
 
 
 async def _push_status(g: Printer, st) -> None:
@@ -197,6 +226,8 @@ async def _push_status(g: Printer, st) -> None:
     # extra CC2 telemetry (see the live status.raw): fan/speed/filament/alarm/light
     raw = st.raw if isinstance(st.raw, dict) else {}
     cc = raw.get("_cc2", {}) or {}
+    await g.substat.write(int(cc.get("sub_status") or 0))
+    await g.taskid.write(str((raw.get("PrintInfo", {}) or {}).get("TaskId") or "")[:39])
     await g.spd_rbv.write(_SPEED_NAME.get(cc.get("speed_mode"), str(cc.get("speed_mode", ""))))
     fans = raw.get("CurrentFanSpeed", {}) or {}
     await g.fan.write(round((fans.get("ModelFan", 0) or 0) / 255 * 100))
@@ -239,25 +270,55 @@ async def cc2_loop(group: Printer, host: str, access_code: str, control: bool) -
                     pass
 
 
+# The sim's job: (phase, seconds, machine_status, sub_status), walked in order. The codes are the
+# ones state_word() maps, so the sim runs the real driver's mapping (_push_status), not its own.
+SIM_JOB = "benchy_sim_ECC2_0.4_PLA+_0.20mm_Standard_with_a_name_longer_than_forty_chars.gcode"
+SIM_LAYERS, SIM_LAYER_S = 200, 1.5
+SIM_PHASES = (("heating", 8, 2, 1405), ("homing", 4, 2, 2801), ("leveling", 6, 2, 2901),
+              ("printing", SIM_LAYERS * SIM_LAYER_S, 2, 2075), ("complete", 20, 2, 2077))
+
+
+def sim_status(elapsed: float):
+    """A pycentauri-shaped Status for the sim job `elapsed` seconds after it started."""
+    t, machine, sub, layer, printed = elapsed, 1, 0, 0, 0.0
+    for _phase, dur, m, s in SIM_PHASES:
+        if t < dur:
+            machine, sub = m, s
+            if s == 2075:
+                printed = t
+            break
+        t -= dur
+        if s == 2075:
+            printed = dur
+    running = machine == 2
+    layer = min(SIM_LAYERS, int(printed / SIM_LAYER_S)) if running else 0
+    remaining = (SIM_LAYERS - layer) * SIM_LAYER_S if running else 0
+    return SimpleNamespace(
+        temp_nozzle=round(min(210.0, 25 + elapsed * 25) if running else 26.0, 1),
+        temp_nozzle_target=210.0 if running else 0.0,
+        temp_bed=round(min(60.0, 25 + elapsed * 6) if running else 26.0, 1),
+        temp_bed_target=60.0 if running else 0.0,
+        temp_chamber=round(30 + 5 * layer / SIM_LAYERS, 1),
+        progress=round(100.0 * layer / SIM_LAYERS, 1),
+        print_info=SimpleNamespace(current_layer=layer, total_layer=SIM_LAYERS if running else 0),
+        filename=SIM_JOB if running else "",
+        raw={"PrintInfo": {"TaskId": "sim-0001" if running else ""},
+             "CurrentFanSpeed": {"ModelFan": 230 if sub == 2075 else 0},
+             "LightStatus": {"SecondLight": 1},
+             "_cc2": {"machine_status": machine, "sub_status": sub, "speed_mode": 1,
+                      "filament_detected": 1, "exception_status": [],
+                      "remaining_time_sec": int(remaining)}},
+    )
+
+
 async def sim_loop(group: Printer) -> None:
-    """Synthetic 200-layer print so the PVs/GUI/historian run without a printer or creds."""
-    print("[printer] SIM mode: fake 200-layer print (no pycentauri needed).", flush=True)
-    layers = 200
-    await group.layers.write(layers)
-    await group.job.write("benchy_sim.gcode")
-    await group.noz_tgt.write(210.0)   # target readbacks (writing the command PVs would fire putters)
-    await group.bed_tgt.write(60.0)
+    """One synthetic job through every phase, then idle, so the PVs/GUI/historian run with no printer."""
+    total = sum(p[1] for p in SIM_PHASES)
+    print(f"[printer] SIM mode: one fake {SIM_LAYERS}-layer job (~{total:.0f} s), then idle "
+          f"(no pycentauri needed).", flush=True)
     t0 = time.monotonic()
     while True:
-        elapsed = time.monotonic() - t0
-        cur = min(layers, int(elapsed / 1.5))
-        await group.stat.write("printing" if cur < layers else "idle")
-        await group.prog.write(round(100.0 * cur / layers, 1))
-        await group.layer.write(cur)
-        await group.eta.write(int((layers - cur) * 1.5))
-        await group.noz_rbv.write(round(min(210.0, 25 + elapsed * 8) + (cur % 3) * 0.2, 1))
-        await group.bed_rbv.write(round(min(60.0, 25 + elapsed * 3), 1))
-        await group.chamt.write(round(30 + 5 * (cur / layers), 1))
+        await _push_status(group, sim_status(time.monotonic() - t0))
         await asyncio.sleep(2)
 
 

@@ -73,8 +73,16 @@ class GatewayClient:
         return self._call("GET", "/whoami", user, via=via)[1]
 
     def screenshot(self, user, tv: str = "HES:LR:TV1", via: str | None = None) -> tuple[bytes | None, dict]:
-        """What the TV shows now: (PNG bytes, {taken_at, id}) or (None, {error, verdict}).
+        """What the TV shows now: (PNG bytes, {taken_at, id, content_type}) or (None, {error, verdict}).
         Logged under the person's name; never cached."""
+        return self._picture("/screenshot", {"tv": tv}, user, via)
+
+    def snapshot(self, user, device: str, via: str | None = None) -> tuple[bytes | None, dict]:
+        """A picture of a device now: a TV's screen (PNG) or its own camera (JPEG, the printer's).
+        (image bytes, {taken_at, id, content_type}) or (None, {error, verdict}). Logged; never cached."""
+        return self._picture("/snapshot", {"device": device}, user, via)
+
+    def _picture(self, path: str, body: dict, user, via: str | None) -> tuple[bytes | None, dict]:
         conn = http.client.HTTPConnection(self.url.hostname or "127.0.0.1", self.url.port or 80,
                                           timeout=CONNECT_S)
         try:
@@ -88,12 +96,13 @@ class GatewayClient:
                 headers["X-Hestia-User"] = str(user)
             if via is not None:
                 headers["X-Hestia-Tailscale"] = via
-            conn.request("POST", "/screenshot", body=json.dumps({"tv": tv}), headers=headers)
+            conn.request("POST", path, body=json.dumps(body), headers=headers)
             r = conn.getresponse()
             data = r.read()
-            if r.status == 200 and r.getheader("Content-Type") == "image/png":
+            ctype = r.getheader("Content-Type") or ""
+            if r.status == 200 and ctype in ("image/png", "image/jpeg"):
                 return data, {"taken_at": float(r.getheader("X-Taken-At") or 0),
-                              "id": r.getheader("X-Hestia-Log-Id")}
+                              "id": r.getheader("X-Hestia-Log-Id"), "content_type": ctype}
             return None, json.loads(data or b"{}")
         except (OSError, http.client.HTTPException, ValueError) as exc:
             raise GatewayDown(str(exc)) from None
