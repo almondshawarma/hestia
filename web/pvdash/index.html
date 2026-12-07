@@ -99,6 +99,13 @@ nav{position:fixed;top:0;left:0;right:0;height:var(--nav-h);z-index:100;border-b
 .toggle.on .knob::after{transform:translateX(12px);background:var(--amber);box-shadow:0 0 8px rgba(232,140,42,.8)}
 .toggle.pending{opacity:.55}
 .toggle:focus-visible{outline:1px solid var(--amber-border);outline-offset:2px}
+/* a picture of the device (a TV's screen, the printer's camera): one per click, never automatic */
+.shot{display:flex;flex-direction:column;gap:.45rem;margin-bottom:.5rem;padding-bottom:.5rem;border-bottom:1px solid var(--amber-border)}
+.shot .bar{display:flex;align-items:center;gap:.5rem;font-family:var(--font-mono);font-size:12px}
+.shot .cap{font-family:var(--font-mono);font-size:10px;color:var(--white-muted);text-align:right}
+.shot .cap:empty{display:none}
+.shot .cap.bad{color:#a24b57}
+.shot img{width:100%;display:block;border:1px solid var(--border);border-radius:var(--radius);cursor:zoom-in;background:var(--near-black)}
 .status{display:inline-flex;align-items:center;gap:.4rem;font-family:var(--font-mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--ash)}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--ash)}
 .status.online .dot{background:var(--muted-teal);box-shadow:0 0 8px rgba(92,138,135,.8)}
@@ -396,6 +403,47 @@ function setToggle(btn, on, known){
   btn.querySelector('.tlabel').textContent = known ? (on ? 'on' : 'off') : '—';
 }
 
+// --- pictures. The gateway lists the devices you may take a picture of (`snapshots`: a TV's
+// screen, the printer's own camera) and logs every one under your name, 30 a minute each. One
+// fresh picture per click; nothing refreshes by itself, so a look is always a choice someone made.
+function ensureShot(c, dev){
+  if (c.shot) return;
+  const tv = /:TV\d*$/.test(dev);
+  const box = document.createElement('div'); box.className = 'shot';
+  const bar = document.createElement('div'); bar.className = 'bar';
+  const sig = document.createElement('span'); sig.className = 'sig'; sig.textContent = tv ? 'SCREEN' : 'CAM';
+  const cap = document.createElement('span'); cap.className = 'cap';
+  const img = document.createElement('img'); img.hidden = true; img.alt = `picture of ${dev}`;
+  img.title = 'open full size';
+  img.addEventListener('click', () => { if (img.src) window.open(img.src, '_blank'); });
+  const hide = button('hide', 'hide the picture', () => { img.hidden = true; hide.hidden = true; });
+  hide.hidden = true;
+  const take = button(tv ? 'screenshot' : 'picture', `a fresh picture of ${dev}, logged under your name`, async () => {
+    take.disabled = true; take.classList.add('pending'); cap.classList.remove('bad'); cap.textContent = 'taking…';
+    try{
+      const r = await fetch('/api/snapshot', {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({device: dev})});
+      if (r.ok && (r.headers.get('Content-Type') || '').startsWith('image/')){
+        const old = img.src;
+        img.src = URL.createObjectURL(await r.blob());
+        if (old.startsWith('blob:')) URL.revokeObjectURL(old);
+        img.hidden = false; hide.hidden = false;
+        const t = Number(r.headers.get('X-Taken-At')) * 1000 || Date.now();
+        cap.textContent = `taken ${new Date(t).toLocaleTimeString()} · logged`;
+      } else {
+        const j = await r.json().catch(() => ({}));
+        cap.textContent = j.error || `HTTP ${r.status}`; cap.classList.add('bad');
+      }
+    }catch(e){ cap.textContent = String(e); cap.classList.add('bad'); }
+    take.disabled = false; take.classList.remove('pending');
+    loadLog();                                   // the picture is a log row: show it now
+  });
+  bar.append(sig, hide, take);
+  box.append(bar, img, cap);
+  c.card.insertBefore(box, c.rowsEl);
+  c.shot = box;
+}
+
 const filterEl = document.getElementById('filter');
 function applyFilter(){
   const qy = (filterEl.value || '').trim().toLowerCase();
@@ -441,6 +489,7 @@ async function tick(){
       drawSpark(row.querySelector('.spark'), arr);
     }
   }
+  for (const dev of (data.snapshots || [])){ if (cards[dev]) ensureShot(cards[dev], dev); }
   applyFilter();
   document.getElementById('pvcount').textContent = `${names.length} PVs`;
   document.getElementById('pvhint').textContent = `${liveCount} live · updated ${new Date().toLocaleTimeString()}`;

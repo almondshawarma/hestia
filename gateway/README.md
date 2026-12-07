@@ -43,16 +43,17 @@ themselves and move over next; until they do, "one path" holds for the web only.
 
 ## API
 
-All JSON (but a screenshot's PNG). Every call but `/health` needs `Authorization: Bearer <front-end secret>`; the user is
+All JSON (but a picture's PNG or JPEG). Every call but `/health` needs `Authorization: Bearer <front-end secret>`; the user is
 named in `X-Hestia-User` (a Tailscale login, a Discord id, the person's MCP token, or, for the
 scheduler (`sched`), the person's name in the policy).
 
 | Call | Answer |
 |---|---|
-| `GET /pvs[?names=a,b]` | `{pvs: {name: {value, units, severity, connected, ts}}, writable: [...], person, owner}` |
+| `GET /pvs[?names=a,b]` | `{pvs: {name: {value, units, severity, connected, ts}}, writable: [...], person, owner, snapshots: [device, ...]}`; `snapshots` = the devices this person may take a picture of (empty for an unnamed person) |
 | `GET /whoami` | `{person, owner, rooms, known}` |
 | `POST /write {pv, value}` | `{ok, verdict, pv, value, rbv?, severity?, error, id}` |
 | `POST /screenshot {tv}` | `image/png` (960×540) with `X-Taken-At`, `X-Hestia-Log-Id`; or `{ok: false, verdict, error, id}`. Anyone named who can see the TV's area; 30/min each; logged as `<tv>:SCREEN` ([design](../docs/design/tv-screenshot.md)) |
+| `POST /snapshot {device}` | A picture of a device now: a TV's screen (`image/png`, as above) or the device's own camera (`image/jpeg`; the printer's is 640×360, inside the enclosure), with the same headers. Same rules and the same 30/min budget as a screenshot; a camera is logged as `<device>:CAM`. 404 for a device with neither ([design](../docs/design/printer-jobs.md)) |
 | `GET /scenes` | `{scenes: [{name, title, pvs}], error}`: the scenes this person can see |
 | `POST /scene {name}` | `{ok, verdict: ok \| partial \| failed \| refused, scene, steps: [write answers], elapsed_s, error}`; `error` names every step that didn't confirm |
 | `GET /log[?limit=n]` | `{entries: [{id, ts, person, frontend, pv, value, verdict, reason, rbv, rbv_severity, rbv_ts}]}` |
@@ -74,7 +75,8 @@ see `scenes/scenes.example.yaml`), `HESTIA_SWITCH_GAP_S` (3.0), `HESTIA_TV_KEY_G
 placeholder until the key-timing experiment), `HESTIA_RATE_LIMIT` (20/min),
 `HESTIA_GW_SNAPSHOTS` (default `snapshots/` next to the log; empty turns it off),
 `HESTIA_GW_SNAPSHOT_KEEP` (7), `HESTIA_SCREENS` (`HES:LR:TV1=http://<tv>:18765`, comma-separated;
-empty turns screenshots off), `HESTIA_SCREEN_KEY` (the capture service's key; never in git).
+empty turns screenshots off), `HESTIA_SCREEN_KEY` (the capture service's key; never in git), `HESTIA_CAMERAS`
+(`HES:LR:PRINT1=http://<printer>:8080/`, an MJPEG stream; empty turns camera pictures off).
 
 **Backups.** Once a UTC day the gateway writes a consistent copy of the log,
 `snapshots/gateway-YYYY-MM-DD.db`, and keeps the newest 7. Back up those copies, not the live

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hestia MCP: the apartment's PVs as tools for an LLM, acting as ONE person per request.
 
-Tools: list_pvs, describe, get_pv, get_history (from InfluxDB), set_pv, tv_screenshot,
+Tools: list_pvs, describe, get_pv, get_history (from InfluxDB), set_pv, tv_screenshot, snapshot,
 list_scenes, run_scene. Every read and write goes
 through the write gateway (gateway/) under the person's own token, so the model sees and controls
 exactly what that person could from the web or Discord: the same policy, pacing, readback and
@@ -210,9 +210,31 @@ def tv_screenshot(ctx: Context, tv: str = "HES:LR:TV1") -> list | dict:
         return DOWN
     if png is None:
         return {"ok": False, "tv": tv, "error": meta.get("error") or "no screenshot"}
+    return _picture(tv, png, meta)
+
+
+@mcp.tool(structured_output=False)     # an image, not JSON
+def snapshot(ctx: Context, device: str = "HES:LR:PRINT1") -> list | dict:
+    """Take a picture of a device right now. HES:LR:PRINT1 is the 3D printer's own camera (640x360
+    JPEG from inside the enclosure: the bed, the part and the toolhead; use it to check that the bed
+    is clear before a print, how a print is going, or that it finished cleanly). A TV prefix such
+    as HES:LR:TV1 gives its screen, the same as tv_screenshot. Every call is a fresh picture, logged
+    under this person's name; a device with no camera or one that's off comes back as an error."""
+    token, via, _ = who(ctx)
+    try:
+        img, meta = GW.snapshot(token, device, via=via)
+    except GatewayDown:
+        return DOWN
+    if img is None:
+        return {"ok": False, "device": device, "error": meta.get("error") or "no picture"}
+    return _picture(device, img, meta)
+
+
+def _picture(device: str, img: bytes, meta: dict) -> list:
     import time as _t
     taken = _t.strftime("%H:%M:%S", _t.localtime(meta.get("taken_at") or _t.time()))
-    return [f"{tv} at {taken} (fresh capture, logged)", Image(data=png, format="png")]
+    fmt = "jpeg" if meta.get("content_type") == "image/jpeg" else "png"
+    return [f"{device} at {taken} (fresh picture, logged)", Image(data=img, format=fmt)]
 
 
 class Edge:

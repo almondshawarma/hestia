@@ -131,6 +131,9 @@ services:
       # key. Both from deploy/.env; unset = POST /screenshot answers 404 for every TV.
       HESTIA_SCREENS: "${HESTIA_SCREENS:-}"
       HESTIA_SCREEN_KEY: "${HESTIA_SCREEN_KEY:-}"
+      # Device cameras (docs/design/printer-jobs.md): "HES:LR:PRINT1=http://<printer>:8080/", from
+      # deploy/.env (an address stays out of git). Unset = POST /snapshot answers 404 for a camera.
+      HESTIA_CAMERAS: "${HESTIA_CAMERAS:-}"
       # The PV list is imported from the IOC modules, so the printer's area must match its IOC's.
       HESTIA_PRINTER_AREA: "LR"
     volumes:

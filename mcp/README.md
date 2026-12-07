@@ -5,7 +5,8 @@ Exposes the apartment's control system to an LLM as MCP tools, so Claude (or any
 (observe → recommend → supervised act).
 
 **Tools:** `list_pvs`, `describe`, `get_pv`, `get_history` (InfluxDB), `set_pv`, `tv_screenshot`
-(what the living-room TV shows now, as an image; a read, logged under your name).
+(what the living-room TV shows now, as an image), `snapshot` (a picture of a device now: the
+printer's own camera, or a TV's screen). Both are reads, logged under your name.
 
 ## Safety model (the important part)
 

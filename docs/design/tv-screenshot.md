@@ -132,9 +132,10 @@ camera in a shared room is their decision, not a code review's.
 |---|---|---|
 | TV service (new, our fork, vendored with MIT credit at `tv/tvshot/`) | HTTP `GET /ping`; `GET /screenshot?w&h` (≤ 960×540) with header `X-Hestia-Key`; raw NV12 plus size headers | IOC owners, by PR |
 | Gateway | `POST /screenshot {"tv": "HES:LR:TV1"}` → `image/png` 960×540 + `X-Taken-At`, `X-Hestia-Log-Id`; same identity as `/write`; a named person who can see the TV's area (refused: 403 not in the policy / not your area, 400 malformed, 404 no capture for that TV, 429 over **30 a minute per person**, 503 TV off or service down). One changelog row per attempt, PV `<tv>:SCREEN`, verdict `captured` / `refused` / `error`. `gateway/screens.py` fetches one `screen` frame (5 s timeout) and converts NV12 → PNG with Pillow; nothing cached. Env: `HESTIA_SCREENS="HES:LR:TV1=http://<tv>:18765"`, `HESTIA_SCREEN_KEY` | Aman, by PR |
-| `bots/gateway_client.py` | `screenshot(user, tv, via)` → `(png, {taken_at, id})` or `(None, {error, verdict})` | Aman, by PR |
+| `bots/gateway_client.py` | `screenshot(user, tv, via)` → `(png, {taken_at, id, content_type})` or `(None, {error, verdict})` | Aman, by PR |
 | MCP | tool `tv_screenshot(tv="HES:LR:TV1")` → one text line (TV, time taken) and an MCP image. A read, so it needs no `X-Hestia-Allow-Write`. (The app in front isn't in the line yet: that's `NOW`, read with `get_pv`) | Aman, by PR |
-| Web, bot | later | |
+| Web | **Built 2026-12-06 (tests, not deployed):** a "screenshot" button on the TV's card in pvdash, through the gateway's `POST /snapshot {device}` (the same capture, rules and log row as `/screenshot`; `/screenshot` is unchanged). One picture per click, nothing automatic | Aman, by PR |
+| Bot | later | |
 
 **Where this meets the TV search:** only `gateway/gateway.py`. This adds a route; the search changes
 `readback_for`. The two merge cleanly in either order.
