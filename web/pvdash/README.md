@@ -20,6 +20,7 @@ useful when the gateway is down. It has no Channel Access client of its own.
     a TV's screen, `image/jpeg` for the printer's camera) with `X-Taken-At`, or the gateway's JSON
     reason. With the gateway down: `503 control unavailable`.
   - `GET /api/log` → the changelog entries this person may see. `GET /api/whoami` → login, owner.
+  - `GET /watch` and `GET /api/watch` → the PV watcher, **owners only** (below).
 - `index.html`: polls `/api/pvs` every 1.5 s and renders PVs grouped by device. Writable PVs sit at
   the top of their card as controls, drawn by signal name: a `:VAL`/`:RBV` pair is a toggle
   (switches, TV power and mute, light and fan power, fan oscillation; `PWR` comes first),
@@ -29,12 +30,49 @@ useful when the gateway is down. It has no Channel Access client of its own.
   rate-limits each person), and fan `SPD:VAL` / `TMR:VAL` are buttons 1..the device's own `SPD:MAX`
   / `TMR:MAX`, with no timer "cancel" (only the fan's button may cancel it, design D9). **Every control shows the readback, never its own command**, and a readback whose IOC
   says INVALID shows "—" instead of a stale 0. MINOR (last-known) values are tinted amber.
-  "Recent commands" shows the log; hover a row for the reason.
+  "Recent commands" shows the log; hover a row for the reason. Owners get a "watcher" link in the nav.
 - **Pictures.** A card whose device has a screen or a camera (the TV, the printer) gets a
   `SCREEN`/`CAM` bar with a button that takes one fresh picture and shows it in the card (click it
   for full size). It's drawn only for the devices the gateway lists in `snapshots`, which is empty
   for an unnamed visitor, since every picture is a log row under someone's name. Nothing refreshes
   by itself: each look is a click, and counts against the person's 30 a minute.
+- `watch.html`: the PV watcher (below).
+
+## The PV watcher (`/watch`, owners only)
+
+One dense, read-only table of **every PV the house serves**, camonitor-style, for spotting a dead
+IOC or a sensor that stopped talking. Polls `/api/watch` every second.
+
+- **Top:** counts of PVs that are *live*, *stale* and *disconnected* (click one to show only those),
+  and a chip per IOC: teal all live, amber some stale or disconnected, red when nothing of it is
+  connected (the IOC, or its host, is down). Click a chip to filter to that IOC.
+- **Per PV**, grouped by IOC then device: value with units, alarm severity, state, **age** (since
+  the value last changed, as this page has seen it; `≥10s` means unchanged since the page opened)
+  and **rate** (changes per minute over the last minute). A changed value flashes.
+- **States:** *disconnected* = the gateway can't read it (`connected: false`); *stale* = the gateway
+  hasn't refreshed it for 5 s, or the gateway itself is unreachable and this is its last answer;
+  *live* otherwise.
+- **Filter:** space-separated words, all must match, against the name, IOC, value, units,
+  severity and state (`tv rbv`, `rmb temp`, `invalid`).
+
+What "every PV" means: Channel Access can't list a server's PVs, so it's the gateway's catalog, the
+`pv_table()` of each module in `gateway.IOC_MODULES`. `gateway/tests/test_catalog.py` keeps that
+honest: each IOC's `pv_table()` must equal the PV database its `main()` serves, every `ioc/*_ioc.py`
+must be on the list, and the watcher's PV → IOC grouping (`IOC_OF_CODE` in `pv_web.py`, from the
+device codes in `docs/NAMING.md`) must put each PV under its own IOC. A new device code needs a line
+there; until then its PVs show under "other".
+
+**Who:** the gateway decides. `/api/watch` asks it for this person's `/pvs`, and passes it on only
+if the gateway's own answer says `owner: true`; anyone else (a roommate, an unknown login, no
+login) gets `403 not available` and no PV data, and `/watch` serves them a "not available" page
+instead of the watcher. With the gateway down, an owner keeps the last answer the gateway gave
+*them* (marked stale); nobody else gets anything, and the page itself isn't served (`503`),
+because no one can confirm who's an owner. It has no write path: nothing on it POSTs.
+
+**Limits:** age and rate are what this page sees through the gateway's ~1 s poll, not the IOC's own
+Channel Access timestamps (the gateway doesn't pass those on). So a rate above ~1 change/s reads as
+~60/min, and a puck that stops publishing while its IOC stays up shows as *live* with a growing
+age, not as *stale*: watch the age of its `TEMP`.
 
 ## Who sees what
 
@@ -68,7 +106,13 @@ HESTIA_GW_SECRET_WEB=dev python web/pvdash/pv_web.py
 # open http://localhost:8097
 ```
 (On Windows PowerShell set each variable with `$env:NAME="..."` first.) Locally there's no
-`tailscale serve`, so you're an unknown identity and see the shared areas. The sim puck has no
+`tailscale serve`, so you're an unknown identity and see the shared areas, and `/watch` says "not
+available". To try the watcher locally, send the header `serve` would: give the gateway a policy
+with an owner whose `tailscale:` login is made up (e.g. `olive@example`, as in
+`gateway/tests/conftest.py`), then `curl -H "Tailscale-User-Login: olive@example"
+localhost:8097/api/watch`, or in a browser a header-setting extension, or a small header-injecting
+proxy *kept outside the repo*. Anything that sets that header is exactly what serve exists to
+prevent, so never run it in front of the deployed pvdash. The sim puck has no
 MQTT, so an LCD message ends `unconfirmed`: `LCD:STAT` only echoes on the real puck.
 
 ## Deploy (Obelisk)

@@ -11,6 +11,8 @@ only says who the person is and keeps the page working when the gateway is down:
     claim only with this front-end's secret (HESTIA_GW_SECRET_WEB).
   * gateway down: the page keeps the last snapshot this person was shown (values stop moving and
     are marked stale), and every write answers "control unavailable" within 2 s (design R11).
+  * /watch: a dense, read-only table of every PV, for owners only. The gateway decides who's an
+    owner (the `owner` flag on its /pvs answer); anyone else gets "not available" and no data.
 
     HESTIA_GATEWAY_URL=http://127.0.0.1:8098 HESTIA_GW_SECRET_WEB=... python pv_web.py   # :8097
 
@@ -21,6 +23,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,6 +42,19 @@ SHOT_S = 15.0          # a picture takes ~0.2 s; the gateway gives up on a dead 
 
 _snapshots: dict[str, dict] = {}       # login -> the last /pvs answer that person was shown
 _snap_lock = threading.Lock()
+
+# The watcher groups PVs by the IOC that serves them. A PV's name says its device code
+# (HES:<AREA>:<DEV><n>:...), and each code belongs to one device class, so one IOC (docs/NAMING.md).
+# gateway/tests/test_catalog.py checks this against every IOC's own PV table.
+IOC_OF_CODE = {"BME": "puck", "LUX": "puck", "MIC": "puck", "LCD": "puck",
+               "PRINT": "printer", "SW": "switch", "TV": "tv",
+               "LAMP": "light", "GLOBE": "light", "FAN": "fan"}
+
+
+def ioc_of(pv: str) -> str:
+    parts = pv.split(":")
+    code = re.sub(r"\d+$", "", parts[2]) if len(parts) > 2 else ""
+    return IOC_OF_CODE.get(code, "other")
 
 
 class GatewayDown(Exception):
@@ -119,6 +135,10 @@ class Handler(BaseHTTPRequestHandler):
                 except GatewayDown:
                     code, body = 503, {"entries": [], "error": "control unavailable"}
                 return self._json(body, code)
+            if path == "/api/watch":
+                return self._watch(login)
+            if path == "/watch":
+                return self._watch_page(login)
             if path in ("/", "/index.html"):
                 return self._send((HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
             self.send_error(404)
@@ -126,6 +146,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": f"pv_web error: {exc!r}"}, 500)
 
     def _pvs(self, login: str | None):
+        return self._json(self._view(login))
+
+    def _view(self, login: str | None) -> dict:
+        """This person's /pvs answer, or with the gateway down the last one they were shown."""
         key = login or ""
         try:
             code, body = gateway("GET", "/pvs", login)
@@ -141,7 +165,30 @@ class Handler(BaseHTTPRequestHandler):
             # snapshot for this person yet -> nothing, rather than someone else's view.
             body = dict(last) if last else {"server_time": time.time(), "pvs": {}, "writable": []}
             body["control"] = "unavailable"
-        return self._json(body)
+        return body
+
+    def _watch(self, login: str | None):
+        """Every PV, for an owner. The gateway's own `owner` flag decides, from the answer it just
+        gave (or, gateway down, the last answer it gave this login). Anything else: no data."""
+        body = self._view(login)
+        if body.get("owner") is not True:
+            down = body["control"] == "unavailable" and not body["pvs"]
+            return self._json({"ok": False, "error": "control unavailable" if down else "not available"},
+                              503 if down else 403)
+        return self._json({"server_time": body["server_time"], "control": body["control"],
+                           "pvs": body["pvs"], "ioc": {n: ioc_of(n) for n in body["pvs"]}})
+
+    def _watch_page(self, login: str | None):
+        try:
+            _, who = gateway("GET", "/whoami", login)
+        except GatewayDown:
+            who = None
+        if who and who.get("owner") is True:
+            return self._send((HERE / "watch.html").read_bytes(), "text/html; charset=utf-8")
+        why = ("The gateway can't be reached, so it can't confirm you're an owner." if who is None
+               else "The PV watcher is for the house's owners.")
+        page = NOT_AVAILABLE.replace("{why}", why).encode()
+        self._send(page, "text/html; charset=utf-8", 503 if who is None else 403)
 
     def do_POST(self):
         path = urlparse(self.path).path.rstrip("/")
@@ -179,6 +226,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
+
+
+NOT_AVAILABLE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Hestia · not available</title>
+<style>body{background:#0A0A0F;color:#F2EDE4;font-family:'IBM Plex Mono',monospace;display:grid;
+place-items:center;min-height:100vh;margin:0}main{max-width:44ch;text-align:center}
+h1{font-weight:400;font-size:1.1rem;letter-spacing:.1em;text-transform:uppercase;color:#E88C2A}
+p{color:rgba(242,237,228,.55);font-size:.85rem}a{color:#6FA3CC}</style></head>
+<body><main><h1>Not available</h1><p>{why}</p><p><a href="/">Back to the dashboard</a></p></main></body></html>"""
 
 
 def main() -> None:
