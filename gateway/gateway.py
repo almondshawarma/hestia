@@ -636,10 +636,15 @@ def serve(gw: Gateway, bind: str, port: int) -> ThreadingHTTPServer:
     return srv
 
 
+# Every IOC the house runs. "Every PV" means these modules' pv_table()s: Channel Access can't list
+# a server's PVs, so a new IOC is invisible to the gateway (and the watcher) until it's added here.
+IOC_MODULES = ("puck_ioc", "printer_ioc", "switch_ioc", "tv_ioc", "light_ioc", "fan_ioc")
+
+
 def pv_names() -> list[str]:
     """Every PV the IOCs serve (imported from the IOC modules: one source of truth)."""
     names: list[str] = []
-    for mod in ("puck_ioc", "printer_ioc", "switch_ioc", "tv_ioc", "light_ioc", "fan_ioc"):
+    for mod in IOC_MODULES:
         try:
             names += __import__(mod).pv_table()
         except Exception as exc:  # noqa: BLE001

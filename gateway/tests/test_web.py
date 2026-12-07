@@ -86,3 +86,55 @@ def test_web_holds_no_channel_access():
     """Inspection half of A1: the web front-end has no CA client, so no CA write of its own."""
     src = (REPO / "web" / "pvdash" / "pv_web.py").read_text(encoding="utf-8")
     assert "caproto" not in src.replace("no Channel Access client", "")
+
+
+def _raw(port, path, login=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
+                                 headers={"Tailscale-User-Login": login} if login else {})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+NOT_OWNERS = ["rami@example", "stranger@example", None]     # a roommate, an unknown login, no login
+
+
+def test_watcher_is_every_pv_for_an_owner_only(web_over_gateway):
+    """The total watcher: an owner gets every catalog PV, grouped by IOC; nobody else gets any."""
+    gw, srv, wport = web_over_gateway
+    code, view = _get(wport, "/api/watch", "olive@example")
+    assert code == 200 and view["control"] == "ok"
+    assert set(view["pvs"]) == set(gw.names)                       # every PV, rooms included
+    assert set(view["ioc"]) == set(gw.names)
+    assert view["ioc"]["HES:LR:SW:LIGHT:RBV"] == "switch" and view["ioc"]["HES:RMB:FAN1:SPD:RBV"] == "fan"
+    code, page = _raw(wport, "/watch", "olive@example")
+    assert code == 200 and b"PV watcher" in page
+
+    _get(wport, "/api/pvs", "rami@example")                        # rami has a dashboard snapshot
+    for login in NOT_OWNERS:
+        for path in ("/api/watch", "/watch"):
+            code, body = _raw(wport, path, login)
+            assert code == 403, (login, path)
+            assert b"HES:" not in body, (login, path)              # no PV name, so no data at all
+            assert b"Not available" in body or b"not available" in body
+
+    srv.shutdown()
+    srv.server_close()                                             # the gateway is gone
+    code, view2 = _get(wport, "/api/watch", "olive@example")
+    assert code == 200 and view2["control"] == "unavailable"       # the owner keeps her last view
+    assert view2["pvs"].keys() == view["pvs"].keys()
+    for login in NOT_OWNERS:                                       # the gateway can't vouch: nothing
+        for path in ("/api/watch", "/watch"):
+            code, body = _raw(wport, path, login)
+            assert code in (403, 503) and b"HES:" not in body, (login, path)
+    code, body = _raw(wport, "/watch", "olive@example")            # can't confirm owner -> no page
+    assert code == 503 and b"HES:" not in body
+
+
+def test_watcher_is_read_only():
+    """No write path on the watcher: the page never POSTs, and has no control widgets."""
+    src = (REPO / "web" / "pvdash" / "watch.html").read_text(encoding="utf-8")
+    assert "/api/put" not in src and "POST" not in src and "<input" in src   # the one input: the filter
+    assert src.count("<input") == 1 and "<select" not in src

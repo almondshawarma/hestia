@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hestia · PV watcher</title>
+<meta name="theme-color" content="#0A0A0F">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500&family=IBM+Plex+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+<style>
+/* Same tokens as index.html (the Helios homepage's), denser: this is camonitor, not a dashboard. */
+:root{
+  --near-black:#0A0A0F; --bg2:#111118; --amber:#E88C2A; --white:#F2EDE4; --maroon:#6B1E2A;
+  --blue:#6FA3CC; --teal:#5C8A87; --ash:#6B6B7A; --minor:#d9b07a; --major:#c8505f;
+  --white-dim:rgba(242,237,228,0.55); --white-muted:rgba(242,237,228,0.3); --border:rgba(242,237,228,0.07);
+  --amber-border:rgba(232,140,42,0.28);
+  --font-display:'Playfair Display',Georgia,serif; --font-mono:'IBM Plex Mono','Courier New',monospace;
+}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--near-black);color:var(--white);font-family:var(--font-mono);font-size:12px;font-weight:300;min-height:100vh}
+a{color:var(--blue);text-decoration:none} a:hover{color:var(--amber)}
+header{position:sticky;top:0;z-index:10;background:rgba(10,10,15,0.94);backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--border);padding:.7rem 1.2rem .6rem}
+.top{display:flex;align-items:baseline;gap:1rem;flex-wrap:wrap}
+.logo{font-family:var(--font-display);font-size:1.1rem;font-weight:500} .logo span{color:var(--amber)}
+.title{letter-spacing:.18em;text-transform:uppercase;font-size:10px;color:var(--amber);opacity:.85}
+.meta{margin-left:auto;display:flex;gap:1rem;color:var(--white-dim);font-size:10px;letter-spacing:.08em;text-transform:uppercase}
+.meta .bad{color:var(--major)}
+.summary{display:flex;align-items:center;gap:.5rem;margin-top:.6rem;flex-wrap:wrap}
+.count{border:1px solid var(--border);background:var(--bg2);padding:.3rem .6rem;cursor:pointer;user-select:none;
+  display:flex;align-items:baseline;gap:.45rem;color:var(--white-dim);font-family:inherit;font-size:10px;letter-spacing:.1em;text-transform:uppercase}
+.count b{font-size:15px;font-weight:500;letter-spacing:0;color:var(--white)}
+.count.live b{color:var(--teal)} .count.stale b{color:var(--minor)} .count.disc b{color:var(--major)}
+.count.on{border-color:var(--amber-border);background:rgba(232,140,42,0.1)}
+.count.zero{opacity:.45}
+.sep{width:1px;height:22px;background:var(--border);margin:0 .3rem}
+.ioc{border:1px solid var(--border);padding:.3rem .55rem;display:flex;align-items:center;gap:.4rem;cursor:pointer;
+  background:none;color:var(--white-dim);font-family:inherit;font-size:11px}
+.ioc .d{width:8px;height:8px;border-radius:50%;background:var(--ash)}
+.ioc.ok .d{background:var(--teal);box-shadow:0 0 6px rgba(92,138,135,.8)}
+.ioc.warn .d{background:var(--minor)} .ioc.warn{color:var(--minor)}
+.ioc.dead .d{background:var(--major);box-shadow:0 0 6px rgba(200,80,95,.8)} .ioc.dead{color:var(--major);border-color:rgba(200,80,95,.45)}
+.ioc small{color:var(--white-muted);font-size:10px}
+.toolbar{display:flex;gap:.4rem .8rem;align-items:center;margin-top:.6rem;flex-wrap:wrap}
+.filter{flex:1 1 300px;max-width:460px;background:var(--near-black);border:1px solid var(--border);color:var(--white);
+  font-family:inherit;font-size:12px;padding:.4rem .7rem;outline:none}
+.filter:focus{border-color:var(--amber-border)}
+.hint{flex:1 1 320px;font-size:10px;color:var(--white-muted)}
+main{padding:.4rem 1.2rem 3rem}
+section{margin-top:1rem}
+section h2{font-weight:400;font-size:10px;letter-spacing:.2em;text-transform:uppercase;color:var(--amber);opacity:.9;
+  display:flex;gap:.8rem;align-items:center;padding:.3rem 0}
+section h2 .h{color:var(--white-muted);letter-spacing:.08em}
+section h2 .h.dead{color:var(--major)}
+section h2::after{content:"";flex:1;height:1px;background:var(--border)}
+table{width:100%;border-collapse:collapse;table-layout:fixed}
+th{font-weight:400;text-align:left;color:var(--white-muted);font-size:9px;letter-spacing:.12em;text-transform:uppercase;padding:.15rem .5rem .15rem 0}
+td{padding:.1rem .5rem .1rem 0;border-top:1px solid var(--border);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:baseline}
+col.c-pv{width:34%} col.c-val{width:26%} col.c-u{width:7%} col.c-sev{width:9%} col.c-st{width:8%} col.c-age{width:8%} col.c-rate{width:8%}
+tr.dev td{color:var(--amber);opacity:.7;font-size:10px;letter-spacing:.1em;padding-top:.45rem;border-top:none}
+td.pv{color:var(--white-dim)} td.pv .sig{color:var(--white)}
+td.val{color:var(--white);font-weight:400}
+td.u,td.age,td.rate{color:var(--white-dim)}
+td.age.old{color:var(--minor)}
+.sev-1{color:var(--minor)} .sev-2{color:var(--major)} .sev-3{color:#9b7bc4} .sev-0{color:var(--white-muted)}
+.st-live{color:var(--teal)} .st-stale{color:var(--minor)} .st-disc{color:var(--major)}
+tr.disc td.val{color:var(--ash);text-decoration:line-through;text-decoration-color:rgba(200,80,95,.5)}
+tr.stale td.val{color:var(--ash)}
+tr.flash td.val{animation:flash 1.2s ease-out}
+@keyframes flash{0%{background:rgba(232,140,42,0.35);color:#fff}100%{background:transparent}}
+.notice{max-width:52ch;margin:4rem auto;text-align:center;color:var(--white-dim);line-height:1.7}
+.notice h1{font-weight:400;font-size:1rem;letter-spacing:.12em;text-transform:uppercase;color:var(--amber);margin-bottom:.6rem}
+@media(max-width:760px){col.c-u,col.c-rate{width:0} td.u,td.rate,th.u,th.rate{display:none} col.c-pv{width:42%}}
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <span class="logo">Hestia<span>.</span></span>
+    <span class="title">PV watcher · every PV, read-only</span>
+    <span class="meta"><span id="ctl">connecting</span><span id="upd">—</span><a href="/">dashboard</a></span>
+  </div>
+  <div class="summary" id="summary">
+    <button class="count" data-st="" id="c-all"><b>—</b>PVs</button>
+    <button class="count live" data-st="live" id="c-live"><b>—</b>live</button>
+    <button class="count stale" data-st="stale" id="c-stale"><b>—</b>stale</button>
+    <button class="count disc" data-st="disc" id="c-disc"><b>—</b>disconnected</button>
+    <span class="sep"></span>
+    <span id="iocs" style="display:contents"></span>
+  </div>
+  <div class="toolbar">
+    <input id="filter" class="filter" placeholder="filter: words all must match, e.g. tv rbv · rmb temp · invalid" autocomplete="off">
+    <span class="hint">age = since the value last changed, as seen here · rate = changes/min over the last minute, through the gateway's ~1 s poll</span>
+  </div>
+</header>
+<main id="main"></main>
+
+<script>
+// What the page knows: the gateway's /pvs for an owner (via /api/watch), polled every POLL_MS.
+// Channel Access timestamps don't reach front-ends, so age and rate are what this page has seen.
+const POLL_MS = 1000;
+const STALE_S = 5;            // the gateway polls every PV each ~1 s; older than this, it stopped
+const RATE_WINDOW_S = 60;
+const SEV = ['—', 'MINOR', 'MAJOR', 'INVALID'];
+const IOC_ORDER = ['puck', 'printer', 'switch', 'tv', 'light', 'fan', 'other'];
+
+const mainEl = document.getElementById('main');
+const filterEl = document.getElementById('filter');
+const track = {};             // pv -> {key, changedAt, seenAt, changes:[ms], row, cells}
+const sections = {};          // ioc -> {sec, tbody, head, devs:{dev -> tr}}
+let stateFilter = '';
+let lastData = null, lastOk = 0, stopped = false;
+
+// Which of live / stale / disc a PV is in. The gateway marks a PV it can't read as not connected
+// (its IOC is down or the channel dropped); a PV it hasn't refreshed in STALE_S, or any PV while
+// the gateway itself is unreachable (we're showing its last answer), is stale.
+function classify(info, serverTime, control){
+  if (!info.connected) return 'disc';
+  if (control !== 'ok' || serverTime - info.ts > STALE_S) return 'stale';
+  return 'live';
+}
+
+function fmtVal(v){
+  if (v === null || v === undefined || v === '') return '—';
+  if (Array.isArray(v)) return v.join(', ');
+  if (typeof v === 'number') return Number.isInteger(v) ? String(v) : String(Number(v.toPrecision(6)));
+  return String(v);
+}
+function fmtAge(s){
+  if (s < 1) return 'now';
+  if (s < 90) return Math.round(s) + 's';
+  if (s < 5400) return Math.round(s / 60) + 'm';
+  if (s < 172800) return (s / 3600).toFixed(1) + 'h';
+  return Math.round(s / 86400) + 'd';
+}
+function el(tag, cls, text){ const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+
+function ensureSection(ioc){
+  if (sections[ioc]) return sections[ioc];
+  const sec = el('section'); sec.dataset.ioc = ioc;
+  const h2 = el('h2'); h2.append(el('span', '', ioc + ' IOC'), el('span', 'h'));
+  const t = el('table');
+  t.innerHTML = '<colgroup><col class="c-pv"><col class="c-val"><col class="c-u"><col class="c-sev"><col class="c-st"><col class="c-age"><col class="c-rate"></colgroup>'
+    + '<thead><tr><th>pv</th><th>value</th><th class="u">units</th><th>severity</th><th>state</th><th>age</th><th class="rate">rate</th></tr></thead>';
+  const tbody = el('tbody'); t.append(tbody); sec.append(h2, t);
+  // keep sections in a fixed order (unknown IOCs last)
+  const rank = i => { const r = IOC_ORDER.indexOf(i); return r < 0 ? 99 : r; };
+  const after = [...mainEl.children].find(s => rank(s.dataset.ioc) > rank(ioc));
+  mainEl.insertBefore(sec, after || null);
+  return (sections[ioc] = {sec, tbody, head: h2.querySelector('.h'), devs: {}});
+}
+
+function ensureRow(pv, ioc){
+  const t = track[pv];
+  if (t && t.row) return t;
+  const s = ensureSection(ioc);
+  const p = pv.split(':'), dev = p.slice(0, 3).join(':'), sig = p.slice(3).join(':');
+  if (!s.devs[dev]){
+    const tr = el('tr', 'dev'); const td = el('td', '', dev); td.colSpan = 7; tr.append(td);
+    s.devs[dev] = tr; s.tbody.append(tr);
+  }
+  const tr = el('tr'); tr.dataset.dev = dev;
+  const cells = {pv: el('td', 'pv'), val: el('td', 'val'), u: el('td', 'u'), sev: el('td'), st: el('td'), age: el('td', 'age'), rate: el('td', 'rate')};
+  cells.pv.append(document.createTextNode(dev + ':'), el('span', 'sig', sig));
+  cells.pv.title = pv;
+  tr.append(...Object.values(cells));
+  // rows stay sorted under their device header
+  let at = s.devs[dev].nextSibling;
+  while (at && !at.classList.contains('dev') && at.dataset.pv < pv) at = at.nextSibling;
+  tr.dataset.pv = pv;
+  s.tbody.insertBefore(tr, at);
+  return (track[pv] = {key: undefined, changedAt: null, seenAt: Date.now(), changes: [], row: tr, cells, ioc});
+}
+
+function render(data){
+  const now = Date.now();
+  const counts = {live: 0, stale: 0, disc: 0}, perIoc = {};
+  for (const [pv, info] of Object.entries(data.pvs)){
+    const ioc = data.ioc[pv] || 'other';
+    const t = ensureRow(pv, ioc);
+    const key = JSON.stringify(info.value);
+    if (t.key !== undefined && key !== t.key){
+      t.changedAt = now; t.changes.push(now);
+      t.row.classList.remove('flash'); void t.row.offsetWidth; t.row.classList.add('flash');
+    }
+    t.key = key;
+    t.changes = t.changes.filter(ms => now - ms < RATE_WINDOW_S * 1000);
+    const st = classify(info, data.server_time, data.control);
+    t.st = st; counts[st]++;
+    const h = (perIoc[ioc] = perIoc[ioc] || {live: 0, stale: 0, disc: 0}); h[st]++;
+
+    const c = t.cells, val = fmtVal(info.value);
+    c.val.textContent = val; c.val.title = val;
+    c.u.textContent = info.units || '';
+    c.sev.textContent = SEV[info.severity] ?? String(info.severity); c.sev.className = 'sev-' + info.severity;
+    c.st.textContent = st === 'disc' ? 'disconn' : st; c.st.className = 'st-' + st;
+    const age = ((t.changedAt ?? t.seenAt) - now) / -1000;
+    c.age.textContent = (t.changedAt ? '' : '≥') + fmtAge(age);
+    c.age.classList.toggle('old', t.changedAt === null ? false : age > 600);
+    c.age.title = t.changedAt ? 'since the value last changed' : 'unchanged since this page opened';
+    const span = Math.min(RATE_WINDOW_S, (now - t.seenAt) / 1000);
+    c.rate.textContent = t.changes.length ? ((t.changes.length * 60 / Math.max(span, 1)).toFixed(t.changes.length > 9 ? 0 : 1) + '/m') : '—';
+    t.row.className = st + (t.row.classList.contains('flash') ? ' flash' : '');
+    t.hay = [pv, ioc, val, info.units, SEV[info.severity], st === 'disc' ? 'disconnected' : st].join(' ').toLowerCase();
+  }
+  const total = counts.live + counts.stale + counts.disc;
+  setCount('c-all', total); setCount('c-live', counts.live); setCount('c-stale', counts.stale); setCount('c-disc', counts.disc);
+
+  // per-IOC health: dead = nothing of it connected (the IOC, or the host it's on, is down)
+  const box = document.getElementById('iocs'); box.textContent = '';
+  for (const ioc of Object.keys(perIoc).sort((a, b) => IOC_ORDER.indexOf(a) - IOC_ORDER.indexOf(b))){
+    const h = perIoc[ioc], n = h.live + h.stale + h.disc;
+    const cls = h.disc === n ? 'dead' : (h.disc || h.stale) ? 'warn' : 'ok';
+    const b = el('button', 'ioc ' + cls); b.title = `${ioc}: ${h.live} live, ${h.stale} stale, ${h.disc} disconnected`;
+    b.append(el('span', 'd'), el('span', '', ioc), el('small', '', cls === 'ok' ? String(n) : `${h.live}/${n}`));
+    b.onclick = () => { filterEl.value = filterEl.value.trim() === ioc ? '' : ioc; applyFilter(); };
+    box.append(b);
+    const s = sections[ioc];
+    s.head.textContent = cls === 'dead' ? 'DOWN: nothing connected' : `${h.live} live · ${h.stale} stale · ${h.disc} disconnected`;
+    s.head.className = 'h' + (cls === 'dead' ? ' dead' : '');
+  }
+  applyFilter();
+}
+function setCount(id, n){ const b = document.getElementById(id); b.querySelector('b').textContent = n; b.classList.toggle('zero', n === 0 && id !== 'c-all'); }
+
+function applyFilter(){
+  const terms = filterEl.value.toLowerCase().split(/\s+/).filter(Boolean);
+  for (const s of Object.values(sections)){
+    let any = false; const devShown = {};
+    for (const tr of s.tbody.querySelectorAll('tr:not(.dev)')){
+      const t = track[tr.dataset.pv];
+      const show = (!stateFilter || t.st === stateFilter) && terms.every(w => t.hay.includes(w));
+      tr.hidden = !show; if (show){ any = true; devShown[tr.dataset.dev] = true; }
+    }
+    for (const [dev, tr] of Object.entries(s.devs)) tr.hidden = !devShown[dev];
+    s.sec.hidden = !any;
+  }
+}
+filterEl.addEventListener('input', applyFilter);
+for (const b of document.querySelectorAll('.count')){
+  b.addEventListener('click', () => {
+    stateFilter = stateFilter === b.dataset.st ? '' : b.dataset.st;
+    document.querySelectorAll('.count').forEach(x => x.classList.toggle('on', !!stateFilter && x.dataset.st === stateFilter));
+    applyFilter();
+  });
+}
+
+function notice(title, text){
+  stopped = true;
+  document.getElementById('summary').hidden = true;
+  document.querySelector('.toolbar').hidden = true;
+  mainEl.textContent = '';
+  const d = el('div', 'notice'); d.append(el('h1', '', title), el('p', '', text));
+  mainEl.append(d);
+}
+
+let inflight = false;
+async function tick(){
+  if (stopped || inflight) return;
+  inflight = true;
+  const ctl = document.getElementById('ctl');
+  try {
+    const r = await fetch('/api/watch', {cache: 'no-store'});
+    if (r.status === 403) return notice('Not available', 'The PV watcher is for the house\'s owners.');
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
+    const data = await r.json();
+    lastData = data; lastOk = Date.now();
+    ctl.textContent = data.control === 'ok' ? 'gateway ok' : 'gateway unreachable: last snapshot';
+    ctl.className = data.control === 'ok' ? '' : 'bad';
+    render(data);
+  } catch (e) {
+    ctl.textContent = 'pvdash unreachable (' + e.message + ')'; ctl.className = 'bad';
+    if (lastData) render({...lastData, control: 'unavailable'});
+  } finally {
+    inflight = false;
+    document.getElementById('upd').textContent = lastOk ? 'updated ' + new Date(lastOk).toLocaleTimeString() : '—';
+  }
+}
+tick(); setInterval(tick, POLL_MS);
+</script>
+</body>
+</html>

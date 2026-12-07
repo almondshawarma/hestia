@@ -526,7 +526,12 @@ fetch('/api/whoami', {cache:'no-store'}).then(r => r.json()).then(who => {
   const rooms = (who.rooms || []).join(' + ');
   document.getElementById('who').textContent = who.owner ? `${who.name || who.login} · owner`
     : `${who.name || who.login || 'no identity'} · ${rooms ? rooms + ' + shared' : 'shared areas'}`;
-  if (who.owner) showGrafana();
+  if (who.owner){
+    showGrafana();
+    const a = document.createElement('a'); a.href = '/watch'; a.textContent = 'watcher';   // owners only (pv_web checks)
+    a.style.cssText = 'color:var(--field-blue-bright);text-decoration:none';
+    document.querySelector('.nav-meta').prepend(a);
+  }
 }).catch(() => {});
 
 // Embedded Grafana history (printer panels from the Helios "Hestia" dashboard). Grafana is plain http
