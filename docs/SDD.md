@@ -45,7 +45,7 @@ CODAC also generates **a plain table display for every function** from it, befor
 custom screen (§6.3, p. 18).
 
 **The FAT half.** Before a plant system is installed at ITER, it must pass a **factory
-acceptance test** against **Mini-CODAC**, a stand-in for the central control system (PCDH pp. 26–27,
+acceptance test** against **Mini-CODAC**, a stand-in for the central control system (PCDH §4.2.1, p. 27,
 [R52], [R55]; CODAC Overview §6.1, p. 17). Mini-CODAC is a local copy of the central services:
 operator screens, alarm handling, archiving, e-logbook. Hestia already has this stand-in: every
 IOC's `--sim` mode.
