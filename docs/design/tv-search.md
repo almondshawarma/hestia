@@ -55,7 +55,7 @@ keyboard.** A documented search deep link would replace the walk the day one exi
 | IOC owns the device; gateway owns policy (`ARCHITECTURE.md`) | IOC holds the state, the key gate and the limits; gateway decides who and logs |
 | One IOC per device class | the search lives in the existing TV IOC |
 | Absolute limits at the lowest layer still running (ITER R15, R77) | the IOC's gate, key budget and timers stop the walk if the gateway fails |
-| Common operating states (ITER R83) | `SEARCH:STATE` maps onto `:COS` (§5) |
+| Common operating states (ITER R122; R83 qualifies alarms by state) | `SEARCH:STATE` maps onto `:COS` (§5) |
 | No hidden knowledge (ITER R121) | the layout is data measured from screenshots |
 | `--sim` is the factory test (`SDD.md`) | the full chain runs against a sim TV and a fake capture service |
 | Conventional control, not safety | nothing here protects people; safe state = stop pressing keys |
