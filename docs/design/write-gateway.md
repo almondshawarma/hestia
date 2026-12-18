@@ -180,8 +180,10 @@ mattering for writes, because the gateway waits on the readback itself.
 **Safe state:** writes refused, devices stay where they are, and every switch still works by hand.
 Every protection here is software-only. That is acceptable **only** because nothing behind the
 gateway carries an energy hazard. The printer stays out of the writable set until it has its own
-interlock design: ITER's rule for interlock and safety I&C (PCDH ch. 6–7) is that such protection
-must not rely on software alone.
+interlock design: ITER keeps interlock and safety I&C in their own tiers, independent of
+conventional control (PCDH §2.2 pp. 13–15; R269 p. 57). ITER's protection does run in software,
+but on dedicated safety PLCs built to IEC 61508 (R352 p. 60), never in the control system's
+software, and the gateway *is* that control software.
 
 **FMEA**
 
