@@ -124,7 +124,8 @@ class Printer(PVGroup):
 
     # --- the CANVAS trays ---
     tray_act = pvproperty(value=0, name="TRAY:ACT", read_only=True, alarm_group="tray",
-                          doc="the tray whose filament is in the head, 1-4; 0 = none")
+                          doc="the tray whose filament is in the head, 1-4; 0 = none, or not known (a power "
+                              "cut makes it forget: FIL still says if there's any)")
     tray1_stat, tray1_mat, tray1_color = _tray(1)
     tray2_stat, tray2_mat, tray2_color = _tray(2)
     tray3_stat, tray3_mat, tray3_color = _tray(3)

@@ -116,7 +116,7 @@ their `HES:RM<x>:*` (see ACCESS below).
 | `JOB`    | the job a device is running, full name (a long string, not cut at 40) | read |
 | `TASKID` | the device's own id for the current job (new per start) | read |
 | `TRAY<n>`| one filament tray, numbered as on the printer's screen: `:STAT` (`empty`/`loaded`/`in use`), `:MAT` (the name set by hand), `:COLOR` (`#RRGGBB`) | read |
-| `TRAY:ACT` | the tray whose filament is in the head, 0 = none | read |
+| `TRAY:ACT` | the tray whose filament is in the head, 0 = none, or not known (after a power cut) | read |
 
 ### Switch flippers (`SW`)
 

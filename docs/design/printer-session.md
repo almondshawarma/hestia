@@ -260,7 +260,7 @@ four 47 %. The touchscreen and the power switch stay the real way to stop it.
 
 **Not measured:** the cube, a picture's delay behind real life, and the slicer's device tab.
 
-**Fixed since, 2026-12-28, on the sim and not deployed:** the words (1066 and `2/0` are "preparing", 2402
+**Fixed since, 2026-12-28, and deployed, except that starts are still sim-only:** the words (1066 and `2/0` are "preparing", 2402
 "resuming", 11 "uploading"), the end message, the dashboard's lost printer, and the tray named in a start.
 The limit on state words stays not met: nobody has compared the screen at the other steps.
 
