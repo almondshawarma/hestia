@@ -157,11 +157,16 @@ class GatewayClient:
         """The jobs waiting for a resident's approval, for the bot to show."""
         return self._call("GET", "/print/cards", None)[1].get("cards", [])
 
-    def print_picture(self, job: str, user=None, via: str | None = None) -> bytes | None:
-        """The bed picture a waiting job is judged on (taken when it was prepared). The bot needs no
-        user; anyone else is a resident."""
+    def print_updates(self) -> list[dict]:
+        """The newest picture of the print Hestia has running, for the bot to post; [] when none is."""
+        return self._call("GET", "/print/updates", None)[1].get("updates", [])
+
+    def print_picture(self, job: str, user=None, via: str | None = None, n: int | None = None) -> bytes | None:
+        """The bed picture a waiting job is judged on (taken when it was prepared), or the `n`th one
+        taken while it printed. The bot needs no user; anyone else is a resident."""
         try:
-            return self._request("GET", f"/print/picture?job={quote(job)}", user, via)
+            return self._request("GET", f"/print/picture?job={quote(job)}" + (f"&n={int(n)}" if n else ""),
+                                 user, via)
         except GatewayDown:
             return None
 

@@ -37,6 +37,9 @@ it, with a picture and the same button. Any resident may stop any print. It asks
 "stopped" only when the printer does. It's a convenience, not an emergency stop: if it isn't confirmed,
 use the printer's touchscreen or power switch.
 
+While a print Hestia started is running, the same channel gets a picture after the first layer, at 10 %
+and at 50 %, each with Stop under it. The bot doesn't judge the picture; it asks people to look.
+
 ## Set up
 
 1. Discord Developer Portal → **New Application** → **Bot** → *Reset Token* → `deploy/.env` as

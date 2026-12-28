@@ -47,6 +47,15 @@ def pushed(st):
     return g
 
 
+def test_the_sims_layer_counts_like_the_real_one():
+    """LAYER is the one being printed: 0 until the first, 1 during it, 2 once it's done (historian,
+    7 of 7 jobs, 2026-12-07 to 12-11). The first-layer picture waits for the 2."""
+    start = sum(d for name, d, *_ in p.SIM_PHASES if name != "printing")
+    layers = [p.sim_status(start + t).print_info.current_layer for t in (-1, 0, 0.1, 1.4, 1.6, 299.9)]
+    assert layers == [0, 0, 1, 1, 2, p.SIM_LAYERS]
+    assert p.sim_status(start + 1.4).progress == 0
+
+
 @pytest.mark.parametrize("machine,sub,want", [
     (1, 0, "idle"), (0, 0, "idle"),
     (2, 1405, "heating"), (2, 2801, "homing"), (2, 2901, "leveling"), (2, 2075, "printing"),

@@ -482,8 +482,19 @@ class Gateway:
                           else "no camera or screen capture for this device", 404)
         if not self.shot_limiter.allow(person.name, time.monotonic()):
             return refuse(f"rate limit: over {self.shot_limiter.limit} pictures a minute", 429)
+        return self.take_picture(person, frontend, device, field=field, capture=capture, grab=grab)
+
+    def take_picture(self, person: Person, frontend: str, device: str, value=None, field: str = "device",
+                     capture=screens.capture, grab=cameras.capture) -> tuple[int, dict | bytes, dict]:
+        """snapshot() once it's allowed; same answer, same log row. The print desk calls it directly
+        for the pictures nobody asked for just then (P17), so it checks nothing about `person`."""
+        is_screen = device in self.screens
+        pv = f"{device}:{'SCREEN' if is_screen else 'CAM'}"
+        if not is_screen and device not in self.cameras:
+            return 404, {"ok": False, "verdict": "refused", field: device,
+                         "error": "no camera or screen capture for this device"}, {}
         try:
-            row = self.log.begin(person, frontend, pv, None)     # no log, no picture
+            row = self.log.begin(person, frontend, pv, value)    # no log, no picture
         except sqlite3.Error as exc:
             return 503, {"ok": False, "verdict": "refused", "error": f"log unavailable ({exc})"}, {}
         try:

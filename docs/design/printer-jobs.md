@@ -18,7 +18,8 @@ still stands (what's left of it is listed there): the IOC has no code that start
 `/print/*` unless it's told it has the sim (`HESTIA_PRINT_SIM=1`, which the compose file never sets).
 **Built 2026-12-28:** the real slicer (`slicer/`, P5, P6, P16), tested in its container on the Obelisk
 and not deployed. The deployed gateway doesn't use it: print jobs are still sim-only.
-Also 2026-12-28: Stop (P14) and the MCP's print tools, **against the sim only**; and P15, which does
+Also 2026-12-28: Stop (P14), the MCP's print tools and the pictures while it prints (P17), **against
+the sim only**; and P15, which does
 reach the real printer's readings once the IOC and the alarm bot are redeployed.
 **Review, 2026-12-27** (Claude reviewing its own draft, so not an independent check; Aman's decisions
 are his): §9 has the findings, what Aman decided, and what's still proposed.
@@ -235,7 +236,8 @@ pause: a paused printer may hold its heaters on for hours (Q8).
 | MCP | `print_prepare`, `print_submit` (its answer tells Claude when to look at the pictures and that it may only advise), `print_jobs` (also lists the presets); no approve, no stop. **Built 2026-12-28**, listed only with `HESTIA_MCP_PRINT=1`; prepare and submit need the person's opt-in to act; `snapshot(device)` **built 2026-12-06** (an image: the camera's JPEG or a TV's PNG; a read, so no write opt-in) | Aman, by PR |
 | Web (pvdash) | **Built 2026-12-06:** a "picture" button on the printer's card (and "screenshot" on the TV's), shown only for the devices in `snapshots`; one picture per click, nothing automatic, each a log row | Aman, by PR |
 | OpenSCAD tool | hands over `.scad` (preferred: small, renders on the Obelisk, reproducible) or `.stl`, plus a sidecar: face down, material, quantity, key dimensions, supports needed | the OpenSCAD design's owner |
-| Bot | approval card (`bots/print_cards.py`, **built 2026-12-27, not yet tried in Discord**; off unless `HESTIA_PRINT_CARDS_CHANNEL_ID` is set); Stop with a confirm step, on the card and under `/printer` (`StopButton`, **built 2026-12-28, not yet tried in Discord**). Still to build: pictures during the print; failure messages to the requester | Aman, by PR |
+| Gateway → bot, pictures | **Built 2026-12-28, sim only** (P17): `GET /print/updates` (bot only): the newest picture of the print Hestia has running, with its milestone, progress and task id; nothing once it's over. `GET /print/picture?job=&n=` is the picture. `GET /print/jobs` lists each job's pictures | Aman, by PR |
+| Bot | approval card (`bots/print_cards.py`, **built 2026-12-27, not yet tried in Discord**; off unless `HESTIA_PRINT_CARDS_CHANNEL_ID` is set); Stop with a confirm step, on the card and under `/printer` (`StopButton`, **built 2026-12-28, not yet tried in Discord**). Pictures while it prints, with Stop under each, in the cards' channel; the requester is pinged for the first layer (**built 2026-12-28, not yet tried in Discord**). Still to build: failure messages to the requester | Aman, by PR |
 | Alarm bot | **Built 2026-12-27:** says in #alerts when any job ends, with a picture (`alarms/print_jobs.py`). It can't name the requester yet | Aman, by PR |
 
 ## 7. Verification
@@ -262,7 +264,20 @@ back to the job record, 1, 6, and anything on the real printer or in Discord.
 looks like: the sim walks the driver's codes for it (2503, 2504, then idle) and leaves `PROG` where it
 was, and nobody has watched the real printer do either (Q12). The silence half of item 6 passes on the
 sim (`--sim-unplug`) and on the real printer's loop with a driver that hangs; **not yet by unplugging the
-real one.** The MCP tools pass through the real MCP client. Not covered: P17 (not built), Discord itself.
+real one.** The MCP tools pass through the real MCP client. Not covered: Discord itself.
+
+**Pictures while it prints, 2026-12-28** (P17, `test_print.py`): on the sim IOC, one job gives exactly
+three pictures, after the first layer, at 10 % and at 50 %, each one log row under the requester's name.
+
+- **"First layer done" is `LAYER` ≥ 2.** In all 7 jobs whose start the historian has (2026-12-07 to
+  12-11), `LAYER` is 0 while the nozzle purges (77 to 85 s), 1 during the first layer, and 2 when the
+  second begins. It and `PROG` drop to 0 within about 4 s of the job starting, minutes before `STAT`
+  says `printing`, so the last job's 100 % can't trigger one.
+- Several due at once are one picture. No camera after three tries: posted without one, Stop included.
+- A start that came late (`unconfirmed`) is watched; anyone else's print isn't, nor is Hestia's own file
+  started again from the touchscreen. Those have the message at the end, and `/printer`.
+- Nobody judges the picture: the message asks a person to look (P4).
+- After a bot restart, the newest picture of a running print is posted a second time.
 
 **Slicer results, 2026-12-28** (P5, P6, P16; `gateway/tests/test_slicing.py`, and the container on the
 Obelisk run from the compose file's own entry):

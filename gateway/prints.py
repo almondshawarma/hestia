@@ -10,6 +10,8 @@ one (printer_ioc.py, `_starter`).
               printer's own readbacks confirm it                       (the Discord bot only: P1)
     stop      a resident stops the print with this task id, whoever started it
                                                                       (the Discord bot only: P14)
+    watch     a picture after the first layer, at 10 % and at 50 %, for the bot to post with Stop
+                                                                      (nobody asks for it: P17)
 
     prepared ─▶ waiting ─▶ starting ─▶ started | unconfirmed | failed
         │          │                       └─▶ stopped (by a resident, and the printer agreed)
@@ -45,6 +47,12 @@ TASK_ID = re.compile(r"[0-9A-Za-z-]{1,39}")         # the printer's own id for a
 AT_THE_PRINTER = "stop it at its touchscreen, or its power switch"
 KEEP_FILES_S = 30 * 86400   # G-code and pictures; the record stays
 MAX_MODEL = 1024 * 1024     # TBD
+WATCH_S = 2.0
+# When to take a picture, in order (P17). LAYER is 1 during the first layer and 2 once it's done; it
+# and PROG drop to 0 within ~4 s of a job starting, long before STAT says "printing" (the historian,
+# 7 of 7 jobs, 2026-12-07 to 12-11), so the last job's values can't trigger one.
+MILESTONES = (("first layer", "LAYER", 2), ("10 %", "PROG", 10), ("50 %", "PROG", 50))
+PICTURE_TRIES, PICTURE_RETRY_S = 3, 15.0        # then it's posted without one: Stop still matters
 OPEN = ("prepared", "waiting")
 
 SCHEMA = """
@@ -55,6 +63,11 @@ CREATE TABLE IF NOT EXISTS print_jobs (
     seconds INTEGER, grams REAL, layers INTEGER,
     requester TEXT NOT NULL, frontend TEXT NOT NULL, recommendation TEXT,
     decided_by TEXT, decided_at REAL, task_id TEXT, reason TEXT, warnings TEXT
+);
+CREATE TABLE IF NOT EXISTS print_pictures (
+    job TEXT NOT NULL, n INTEGER NOT NULL, taken_at REAL NOT NULL, milestones TEXT NOT NULL,
+    task_id TEXT NOT NULL, progress REAL, layer INTEGER, layers INTEGER, left_s REAL, error TEXT,
+    PRIMARY KEY (job, n)
 );
 """
 
@@ -72,6 +85,8 @@ class PrintDesk:
         self._starting = threading.Lock()           # one start at a time, check to confirmation
         self._stopping = threading.Lock()           # one STOP put at a time, never behind a start
         self._seen = time.monotonic()               # when the printer last gave a reading we believe
+        self.picture_retry_s = PICTURE_RETRY_S
+        self._tries, self._not_before = 0, 0.0      # failed tries at the picture that's due now
         self._db = sqlite3.connect(gw.log.path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA synchronous=FULL")
@@ -111,9 +126,12 @@ class PrintDesk:
         return [{**j, "requester_discord": people.discord_of(j["requester"]) if people else None}
                 for j in self.jobs("waiting")]
 
-    def picture(self, job) -> bytes | None:
+    def picture(self, job, n: str = "") -> bytes | None:
+        """The bed picture, or the `n`th one taken while it printed."""
+        if n and not re.fullmatch(r"[0-9]{1,3}", n):
+            return None
         try:
-            return print_spool._path(self.spool, str(job), "-bed.jpg").read_bytes()
+            return print_spool._path(self.spool, str(job), f"-{n}.jpg" if n else "-bed.jpg").read_bytes()
         except (OSError, print_spool.NotApproved):
             return None
 
@@ -151,8 +169,77 @@ class PrintDesk:
                 except Exception as exc:  # noqa: BLE001
                     print(f"[gateway] print desk: {exc!r}", flush=True)
                 time.sleep(1.0)
+
+        def watch():                                # its own thread: a camera can hang for seconds
+            while True:
+                try:
+                    self.watch()
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[gateway] print pictures: {exc!r}", flush=True)
+                time.sleep(WATCH_S)
         threading.Thread(target=run, name="print-desk", daemon=True).start()
+        threading.Thread(target=watch, name="print-watch", daemon=True).start()
         return self
+
+    # --- pictures while it prints (P17) -------------------------------------------------------------
+    def _ours(self) -> tuple[dict, str] | None:
+        """(job, the printer's task id) if what the printer is running is a print Hestia started. One
+        it only started late ("unconfirmed") counts, and is the one most worth looking at."""
+        rows = self._exec("SELECT * FROM print_jobs WHERE state IN ('started','unconfirmed') "
+                          "ORDER BY decided_at DESC LIMIT 1")
+        if not rows or self._read("JOB") != rows[0]["filename"]:
+            return None
+        rec, task = dict(rows[0]), self._read("TASKID")
+        if not task or rec["task_id"] not in (None, task):      # printed again, from the touchscreen
+            return None
+        return rec, task
+
+    def pictures(self, job: str) -> list[dict]:
+        return [dict(r) for r in self._exec("SELECT * FROM print_pictures WHERE job=? ORDER BY n", (job,))]
+
+    def watch(self) -> None:
+        """Take the picture that's due, if one is. Several due at once (a tiny part, or the gateway was
+        down) are one picture. It only looks: nothing here changes a print (P4)."""
+        if time.monotonic() < self._not_before or not (ours := self._ours()):
+            return
+        rec, task = ours
+        if self._read("STAT") != "printing":
+            return
+        had = self.pictures(rec["id"])
+        done = {m for p in had for m in p["milestones"].split(", ")}
+        now = {s: self._read(s) for s in ("LAYER", "PROG", "LAYERS", "ETA")}
+        due = [m for m, sig, at in MILESTONES if m not in done and (now[sig] or 0) >= at]
+        if not due:
+            self._tries = 0
+            return
+        # logged under the requester's name, like the bed picture, but not out of their budget
+        code, img, meta = self.gw.take_picture(Person(rec["requester"]), "gateway", self.device, rec["id"])
+        error, taken = None, time.time()
+        if code == 200:
+            taken = float(meta["X-Taken-At"])
+            print_spool._path(self.spool, rec["id"], f"-{len(had) + 1}.jpg").write_bytes(img)
+        else:
+            self._tries += 1
+            if self._tries < PICTURE_TRIES:
+                self._not_before = time.monotonic() + self.picture_retry_s
+                return
+            error = str(img.get("error"))
+        self._tries = 0
+        if rec["task_id"] is None:
+            self._exec("UPDATE print_jobs SET task_id=? WHERE id=? AND task_id IS NULL", (task, rec["id"]))
+        self._exec("INSERT INTO print_pictures VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   (rec["id"], len(had) + 1, taken, ", ".join(due), task, now["PROG"], now["LAYER"],
+                    now["LAYERS"], now["ETA"], error))
+
+    def updates(self) -> list[dict]:
+        """What the bot posts: the newest picture of the print that's running. None once it's over: the
+        alarm bot says that, and there is nothing left to stop."""
+        ours = self._ours()
+        if not ours or self._read("STAT") in (None, *OVER) or not (had := self.pictures(ours[0]["id"])):
+            return []
+        rec, people = ours[0], self.gw.people()
+        return [{**had[-1], "name": rec["name"], "requester": rec["requester"],
+                 "requester_discord": people.discord_of(rec["requester"]) if people else None}]
 
     # --- the printer --------------------------------------------------------------------------------
     def _read(self, signal: str):
@@ -417,14 +504,16 @@ def handle_get(desk: PrintDesk, frontend: str, person: Person, what: str, q: dic
     """GET /print/<what> -> (code, JSON or a JPEG)."""
     if what == "cards" and frontend == "bot":
         return 200, {"cards": desk.cards()}
+    if what == "updates" and frontend == "bot":
+        return 200, {"updates": desk.updates()}
     if frontend != "bot" and not may_print(person):
         return 403, {"ok": False, "error": "only a resident can see print jobs"}
     if what == "jobs" and person is not UNKNOWN:
         desk.tick()
-        return 200, {"jobs": desk.jobs(), "printer": desk.not_ready() or "ready",
+        return 200, {"jobs": [{**j, "pictures": desk.pictures(j["id"])} for j in desk.jobs()], "printer": desk.not_ready() or "ready",
                      "presets": {n: p.material for n, p in desk.slicer.presets.items()}}
     if what == "picture":
-        img = desk.picture((q.get("job") or [""])[0])
+        img = desk.picture((q.get("job") or [""])[0], (q.get("n") or [""])[0])
         return (200, img) if img else (404, {"ok": False, "error": "no picture for that job"})
     return 404, {"ok": False, "error": "not found"}
 

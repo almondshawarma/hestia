@@ -286,7 +286,8 @@ async def print_submit(ctx: Context, job: str, recommendation: str) -> dict:
         tenth, half = (round((r.get("seconds") or 0) * f / 60) for f in (0.1, 0.5))
         r["next"] = (
             "Waiting for a resident to tap Approve on Discord; print_jobs shows when they have. If you're "
-            "still here once it's printing, take a snapshot after the first layer, "
+            "still here once it's printing, take a snapshot after the first layer (print_jobs lists the "
+            "pictures the house has posted to Discord), "
             f"about {tenth} min in (10 %) and about {half} min in (50 %), and tell your person what you "
             "see. You can only advise: you can't pause or stop it. If it looks wrong, say so plainly and "
             "tell them to use Stop on Discord (/printer), or the printer's touchscreen.")
@@ -305,7 +306,7 @@ async def print_jobs(ctx: Context) -> dict:
     except GatewayDown:
         return DOWN
     keep = ("id", "name", "state", "reason", "requester", "decided_by", "preset", "material", "seconds",
-            "grams", "layers", "warnings", "created", "expires")
+            "grams", "layers", "warnings", "created", "expires", "pictures")
     return {**r, "jobs": [{k: j.get(k) for k in keep} for j in r["jobs"]]} if "jobs" in r else r
 
 

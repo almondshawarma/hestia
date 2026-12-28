@@ -5,8 +5,9 @@ Claude thinks of it, and Approve / Reject. The tap goes to the gateway as the pe
 tapped; the gateway decides whether they may, checks the printer again and starts it. Nothing is
 decided here, and no message text can stand in for a tap.
 
-Stop is on the card once its print has started, and under `/printer`, which shows whatever is
-printing, whoever started it. It asks once, only of the person who tapped; the outcome is said in the
+Stop is on the card once its print has started, under each picture taken while it prints (after the
+first layer, at 10 % and at 50 %: P17), and under `/printer`, which shows whatever is printing,
+whoever started it. It asks once, only of the person who tapped; the outcome is said in the
 channel, because the print may be someone else's.
 """
 from __future__ import annotations
@@ -164,29 +165,72 @@ def buttons(job: str) -> discord.ui.View:
     return view
 
 
+HEADLINES = {"first layer": "First layer done", "10 %": "10 % done", "50 %": "Halfway"}
+
+
+def describe_update(u: dict) -> str:
+    """What goes with a picture taken while a print runs (P17). It asks a person to look: nothing here
+    has judged the picture."""
+    due = u["milestones"].split(", ")
+    bits = [f"**{HEADLINES.get(due[-1], due[-1])}**", f"`{u['name'].replace('`', '')}`",
+            f"{u.get('progress') or 0:.0f} %"]
+    if u.get("layer"):
+        bits.append(f"layer {u['layer']}" + (f" of {u['layers']}" if u.get("layers") else ""))
+    if left := round((u.get("left_s") or 0) / 60):
+        bits.append(f"about {left} min left")
+    look = (f"No picture: {u['error']}. Have a look at the printer if you can." if u.get("error") else
+            "Does it look right? If not, any resident can stop it.")
+    return f"{' · '.join(bits)}\n{look} (<t:{int(u['taken_at'])}:t>)"
+
+
+def ping(who) -> discord.AllowedMentions:
+    return discord.AllowedMentions(everyone=False, roles=False,
+                                   users=[discord.Object(int(who))] if who else False)
+
+
+async def post_waiting(channel, gw: GatewayClient, posted: set) -> None:
+    for job in await asyncio.to_thread(gw.print_cards):
+        if job["id"] in posted:
+            continue
+        img = await asyncio.to_thread(gw.print_picture, job["id"])
+        if not img:                                 # nobody can judge a bed they can't see
+            continue
+        who = job.get("requester_discord")
+        await channel.send(content=f"<@{who}>" if who else None, embed=describe_job(job),
+                           file=discord.File(io.BytesIO(img), "bed.jpg"), view=buttons(job["id"]),
+                           allowed_mentions=ping(who))
+        posted.add(job["id"])
+
+
+async def post_updates(channel, gw: GatewayClient, posted: set) -> None:
+    """The picture with Stop under it, and Stop without the picture if there is none. The asker is
+    pinged for the first layer only: that's when most prints go wrong."""
+    for u in await asyncio.to_thread(gw.print_updates):
+        if (u["job"], u["n"]) in posted:
+            continue
+        img = None if u.get("error") else await asyncio.to_thread(gw.print_picture, u["job"], n=u["n"])
+        if not img and not u.get("error"):
+            u = {**u, "error": "it couldn't be fetched"}
+        who = u.get("requester_discord") if "first layer" in u["milestones"] else None
+        await channel.send(content=(f"<@{who}> " if who else "") + describe_update(u),
+                           view=stop_view(u["task_id"]), allowed_mentions=ping(who),
+                           **({"file": discord.File(io.BytesIO(img), "print.jpg")} if img else {}))
+        posted.add((u["job"], u["n"]))
+
+
 async def post_cards(client: discord.Client, gw: GatewayClient, channel_id: int) -> None:
-    """Post each waiting job once. After a bot restart a job still waiting gets a second card: both
-    work, and the gateway takes only the first tap."""
+    """Post each waiting job, and each picture of a running print, once. After a bot restart a job
+    still waiting gets a second card, and a running print's newest picture a second post: every button
+    works, and the gateway takes only the first tap."""
     PrintButton.gw = gw
-    posted: set[str] = set()
+    posted: set = set()
     while not client.is_closed():
-        try:
-            for job in await asyncio.to_thread(gw.print_cards):
-                if job["id"] in posted:
-                    continue
-                channel = client.get_channel(channel_id) or await client.fetch_channel(channel_id)
-                img = await asyncio.to_thread(gw.print_picture, job["id"])
-                if not img:                         # nobody can judge a bed they can't see
-                    continue
-                who = job.get("requester_discord")
-                await channel.send(content=f"<@{who}>" if who else None, embed=describe_job(job),
-                                   file=discord.File(io.BytesIO(img), "bed.jpg"), view=buttons(job["id"]),
-                                   allowed_mentions=discord.AllowedMentions(
-                                       everyone=False, roles=False,
-                                       users=[discord.Object(int(who))] if who else False))
-                posted.add(job["id"])
-        except GatewayDown:
-            pass                                    # no gateway, no approvals: try again
-        except Exception as exc:  # noqa: BLE001 (a Discord hiccup mustn't end the loop)
-            print(f"[hestia-bot] print card: {exc!r}", flush=True)
+        for post in (post_waiting, post_updates):   # one failing mustn't cost the other
+            try:
+                await post(client.get_channel(channel_id) or await client.fetch_channel(channel_id),
+                           gw, posted)
+            except GatewayDown:
+                pass                                # no gateway, no approvals: try again
+            except Exception as exc:  # noqa: BLE001 (a Discord hiccup mustn't end the loop)
+                print(f"[hestia-bot] {post.__name__}: {exc!r}", flush=True)
         await asyncio.sleep(POLL_S)

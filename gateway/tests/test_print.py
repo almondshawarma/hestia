@@ -501,6 +501,137 @@ def test_the_deployed_compose_file_leaves_it_off():
     assert "HESTIA_PRINT_SIM" not in (REPO / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
 
 
+# --- pictures while it prints (P17) -----------------------------------------------------------------------------------
+def printing(desk, **kw):
+    """A print rami asked for and cora approved, now printing. -> its job id"""
+    _, port, d, printer = desk
+    job = waiting(port)
+    assert approve(port, "cora", job)[1]["verdict"] == "confirmed"
+    d.picture_retry_s = 0.0
+    printer.set(**{"STAT": "printing", "LAYER": 0, "PROG": 0, "LAYERS": 100, "ETA": 1200, **kw})
+    return job
+
+
+def milestones(d, job):
+    return [p["milestones"] for p in d.pictures(job)]
+
+
+def test_three_pictures_at_the_first_layer_10_and_50_and_nothing_else(desk):
+    gw, port, d, printer = desk
+    job = printing(desk)
+    before = len(gw.log.entries(gw.person("web", CLAIMS["olive"]["web"]), 1000))
+    seen = []
+    for layer, prog in [(0, 0), (1, 0), (1, 1), (2, 1), (9, 9), (10, 10), (30, 30), (50, 50), (99, 99)]:
+        printer.set(LAYER=layer, PROG=prog)
+        for _ in range(3):                                                # polled far more often than it changes
+            d.watch()
+        seen.append(len(d.pictures(job)))
+    assert seen == [0, 0, 0, 1, 1, 2, 2, 3, 3] and milestones(d, job) == ["first layer", "10 %", "50 %"]
+    rows = gw.log.entries(gw.person("web", CLAIMS["olive"]["web"]), 1000)
+    assert len(rows) - before == 3                                        # P12: one row per picture
+    assert {(r["person"], r["frontend"], r["pv"], r["value"], r["verdict"]) for r in rows[:3]} == {
+        ("rami", "gateway", f"{DEV}:CAM", job, "captured")}
+    assert printer.sent == [job] and printer.stops == []                  # P4: it only looked
+
+
+def test_the_last_jobs_numbers_dont_trigger_one(desk):
+    """The real printer still reads 100 % and its last layer for ~4 s after a new job starts."""
+    _, _, d, printer = desk
+    job = printing(desk, STAT="heating", LAYER=339, PROG=100)
+    d.watch()
+    printer.set(STAT="state:2/1066")
+    d.watch()
+    assert d.pictures(job) == []
+
+
+@pytest.mark.parametrize("theirs", [{"JOB": "benchy.gcode", "TASKID": "t-9"},
+                                    {"TASKID": "t-9"}])                    # ours, printed again by hand
+def test_a_print_hestia_didnt_start_gets_none(desk, theirs):
+    _, _, d, printer = desk
+    job = printing(desk, LAYER=20, PROG=20, **theirs)
+    d.watch()
+    assert d.pictures(job) == [] and d.updates() == []
+
+
+def test_a_start_that_came_late_is_still_watched(desk):
+    _, port, d, printer = desk
+    printer.follows = False
+    job = waiting(port)
+    assert approve(port, "cora", job)[1]["verdict"] == "unconfirmed"
+    printer.set(STAT="printing", JOB=d.job(job)["filename"], TASKID="late-1", LAYER=2, PROG=1)
+    d.watch()
+    assert milestones(d, job) == ["first layer"] and d.job(job)["task_id"] == "late-1"
+    assert d.updates()[0]["task_id"] == "late-1"
+
+
+def test_a_restarted_gateway_takes_only_what_it_missed_in_one_picture(desk):
+    gw, _, d, printer = desk
+    job = printing(desk, LAYER=2, PROG=1)
+    d.watch()
+    printer.set(LAYER=60, PROG=60)
+    again = prints.PrintDesk(gw, spool=d.spool, slicer=slicing.SimSlicer())
+    again.watch()
+    again.watch()
+    assert milestones(again, job) == ["first layer", "10 %, 50 %"]
+
+
+def test_a_dead_camera_still_puts_stop_in_front_of_people(desk, cam):
+    gw, _, d, printer = desk
+    job = printing(desk, LAYER=2, PROG=1)
+    gw.cameras[DEV] = "http://127.0.0.1:9/"
+    d.watch()
+    d.watch()
+    assert d.pictures(job) == [] and d.updates() == []                    # it tries three times first
+    d.watch()
+    (p,), (u,) = d.pictures(job), d.updates()
+    assert p["error"] and u["error"] == p["error"] and u["task_id"] == "task-1"
+    gw.cameras[DEV] = cam.url                                             # the next one is unaffected
+    printer.set(LAYER=10, PROG=10)
+    d.watch()
+    assert [bool(x["error"]) for x in d.pictures(job)] == [True, False]
+
+
+def test_the_running_desk_takes_them_by_itself(desk):
+    _, _, d, _ = desk
+    job = printing(desk, LAYER=2, PROG=1)
+    d.start()
+    deadline = time.time() + 10
+    while not d.pictures(job) and time.time() < deadline:
+        time.sleep(0.1)
+    assert milestones(d, job) == ["first layer"]
+
+
+@pytest.mark.parametrize("gone", ["paused", "silent"])
+def test_no_picture_while_it_isnt_printing(desk, gone):
+    _, _, d, printer = desk
+    job = printing(desk, LAYER=50, PROG=50)
+    printer.answers = gone != "silent"
+    printer.set(STAT="paused" if gone == "paused" else "printing")
+    d.watch()
+    assert d.pictures(job) == []
+
+
+def test_the_bot_gets_the_newest_picture_and_only_while_it_prints(desk):
+    _, port, d, printer = desk
+    job = printing(desk, LAYER=2, PROG=1)
+    d.watch()
+    printer.set(LAYER=10, PROG=10)
+    d.watch()
+    sys.path.insert(0, str(REPO / "bots"))
+    from gateway_client import GatewayClient
+    bot = GatewayClient("bot", url=f"http://127.0.0.1:{port}", secret=SECRETS["bot"])
+    (u,) = bot.print_updates()
+    assert (u["job"], u["n"], u["milestones"], u["requester_discord"]) == (job, 2, "10 %", "200")
+    assert (u["progress"], u["layer"], u["layers"], u["left_s"]) == (10, 10, 100, 1200)
+    assert bot.print_picture(job, n=2)[:2] == b"\xff\xd8" and bot.print_picture(job, n=3) is None
+    assert d.picture(job, "../log") is None
+    assert as_(port, "rami", "web")._call("GET", "/print/updates")[0] == 404          # the bot's only
+    listed = as_(port, "rami", "web")._call("GET", "/print/jobs")[1]["jobs"][0]
+    assert [p["milestones"] for p in listed["pictures"]] == ["first layer", "10 %"]
+    printer.set(STAT="idle", JOB="", TASKID="")
+    assert bot.print_updates() == []
+
+
 # --- the card -------------------------------------------------------------------------------------------------------
 def card_module():
     pytest.importorskip("discord")
@@ -607,6 +738,53 @@ def test_a_gateway_that_doesnt_answer_is_never_a_stopped_print():
     assert "may still be going" in said[-1][1] and "touchscreen" in said[-1][1] and said[-1][0] == "channel"
 
 
+UPDATE = {"job": "abcd1234", "n": 1, "name": "clip`s", "milestones": "first layer", "task_id": "t-1",
+          "progress": 3.0, "layer": 2, "layers": 100, "left_s": 1000, "taken_at": 1.8e9, "error": None,
+          "requester_discord": "200"}
+
+
+@pytest.mark.parametrize("change,img,says,pinged", [
+    ({}, b"jpeg", "**First layer done** · `clips` · 3 % · layer 2 of 100 · about 17 min left", True),
+    ({"n": 2, "milestones": "10 %"}, b"jpeg", "**10 % done**", False),
+    ({"n": 2, "milestones": "10 %, 50 %"}, b"jpeg", "**Halfway**", False),
+    ({"error": "camera offline"}, b"jpeg", "No picture: camera offline", True),
+    ({}, None, "No picture: it couldn't be fetched", True),
+])
+def test_each_picture_is_posted_once_with_stop_under_it(change, img, says, pinged):
+    pc, sent, posted = card_module(), [], set()
+    gw = SimpleNamespace(print_updates=lambda: [{**UPDATE, **change}], print_picture=lambda job, n: img)
+
+    async def send(**kw):
+        sent.append(kw)
+
+    async def go():
+        for _ in range(3):
+            await pc.post_updates(SimpleNamespace(send=send), gw, posted)
+        assert [i.custom_id for i in sent[0]["view"].children] == ["printstop:ask:t-1"]
+    asyncio.run(go())
+    (kw,) = sent
+    assert says in kw["content"] and ("<@200>" in kw["content"]) is pinged
+    assert bool(kw["allowed_mentions"].users) is pinged and kw["allowed_mentions"].everyone is False
+    assert ("file" in kw) is (img is not None and not change.get("error"))
+
+
+def test_a_post_discord_refuses_is_tried_again():
+    pc, posted, tries = card_module(), set(), []
+    gw = SimpleNamespace(print_updates=lambda: [UPDATE], print_picture=lambda job, n: b"jpeg")
+
+    async def send(**kw):
+        tries.append(1)
+        if len(tries) == 1:
+            raise RuntimeError("discord hiccup")
+
+    async def go():
+        with pytest.raises(RuntimeError):
+            await pc.post_updates(SimpleNamespace(send=send), gw, posted)
+        await pc.post_updates(SimpleNamespace(send=send), gw, posted)
+    asyncio.run(go())
+    assert len(tries) == 2 and posted == {("abcd1234", 1)}
+
+
 @pytest.mark.parametrize("task", [THEIRS["TASKID"], "sim-0002", "task-1"])
 def test_a_stop_button_carries_its_print_through_a_restart(task):
     pc = card_module()
@@ -696,7 +874,11 @@ def test_the_whole_path_against_the_sim_ioc(live, cam):
 
         deadline = time.time() + 40                                       # and it runs to a real-looking end
         while d._read("STAT") != "idle" and time.time() < deadline:
-            time.sleep(0.2)
+            d.watch()
+            time.sleep(0.1)
+        assert milestones(d, job) == ["first layer", "10 %", "50 %"]
+        assert all(p["error"] is None and d.picture(job, str(p["n"])) for p in d.pictures(job))
+        assert d.pictures(job)[0]["layer"] < 10 and d.updates() == []
         assert (d._read("STAT"), d._read("PROG"), d._read("JOB"), d._read("FIL")) == ("idle", 100.0, "", 0)
     finally:
         gw.prints = None

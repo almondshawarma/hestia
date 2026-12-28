@@ -456,15 +456,17 @@ def sim_status(elapsed: float, job: str = SIM_JOB, task: str = "sim-0001", light
                 break
             since_stop -= dur
     running = machine == 2
-    layer = min(SIM_LAYERS, int(printed / SIM_LAYER_S))
+    done = min(SIM_LAYERS, int(printed / SIM_LAYER_S))
+    # LAYER is the layer being printed, as on the real one: 1 during the first, 2 once it's done.
+    layer = min(SIM_LAYERS, done + 1) if printed else 0
     remaining = SIM_LAYERS * SIM_LAYER_S - printed if running else 0
     return SimpleNamespace(
         temp_nozzle=round(min(210.0, 25 + elapsed * 25) if running else 26.0, 1),
         temp_nozzle_target=210.0 if running else 0.0,
         temp_bed=round(min(60.0, 25 + elapsed * 6) if running else 26.0, 1),
         temp_bed_target=60.0 if running else 0.0,
-        temp_chamber=round(30 + 5 * layer / SIM_LAYERS, 1),
-        progress=round(100.0 * layer / SIM_LAYERS, 1),
+        temp_chamber=round(30 + 5 * done / SIM_LAYERS, 1),
+        progress=round(100.0 * done / SIM_LAYERS, 1),
         print_info=SimpleNamespace(current_layer=layer, total_layer=SIM_LAYERS if running else 0),
         filename=job if running else "",
         raw={"PrintInfo": {"TaskId": task if running else ""},
