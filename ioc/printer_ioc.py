@@ -52,6 +52,9 @@ DEFAULT_HOST = os.environ.get("HESTIA_PRINTER_HOST", "192.168.8.223")
 POLL_S = 2.0
 SILENT_S = 25.0     # no answer for this long: every reading goes INVALID. Under the 30 s that P15 asks
                     # for, and over the ~22 s it takes to notice one lost answer and reconnect
+TRAYS = 4           # one CANVAS unit. Numbered from 1, as on the printer's screen; the printer counts from 0
+TRAY_POLL_S = 30.0  # what's in them is a request of its own (P13: never within POLL_S of another)
+TRAY_WAIT_S = 8.0   # its answer has this long, so a lost one can't silence the readings above
 
 
 def _reading(**kw):
@@ -63,6 +66,16 @@ def _long_string(name: str, doc: str):
     """CA STRING is capped at 40 chars (a slicer's job name runs past it); a CHAR waveform isn't."""
     return _reading(value="", name=name, dtype=ChannelType.CHAR, max_length=256,
                     string_encoding="utf-8", doc=doc)
+
+
+def _tray(n: int):
+    """One tray's PVs: (state, what's in it, its color)."""
+    def pv(sig, doc):
+        return pvproperty(value="", name=f"TRAY{n}:{sig}", dtype=ChannelType.STRING, read_only=True,
+                          alarm_group="tray", doc=doc)
+    return (pv("STAT", "empty | loaded | in use (its filament is in the head)"),
+            pv("MAT", "the filament's name as the tray was set up by hand, e.g. PLA+; empty if the tray is"),
+            pv("COLOR", "its color as set up by hand, #RRGGBB (one, even for a two-color silk)"))
 
 
 class Printer(PVGroup):
@@ -77,7 +90,8 @@ class Printer(PVGroup):
 
     The readings share one alarm on purpose: they come from one status message, so they go INVALID
     together when the printer stops answering, and keep their last values. The commands and what this
-    IOC says about them (START:*, STOP:*) are apart, so a refused put can't mark a reading.
+    IOC says about them (START:*, STOP:*) are apart, so a refused put can't mark a reading. So are the
+    trays (TRAY*): they're asked for separately, so they can go unanswered on their own.
     """
     # --- reads ---
     stat   = _reading(value="idle", name="STAT", dtype=ChannelType.STRING,
@@ -107,6 +121,14 @@ class Printer(PVGroup):
     fil     = _reading(value=0, name="FIL", doc="filament detected (1=present)")
     alm     = _reading(value=0, name="ALM", doc="exception/alarm active (1=yes)")
     light_rbv = _reading(value=0, name="LIGHT:RBV", doc="chamber light on (1)")
+
+    # --- the CANVAS trays ---
+    tray_act = pvproperty(value=0, name="TRAY:ACT", read_only=True, alarm_group="tray",
+                          doc="the tray whose filament is in the head, 1-4; 0 = none")
+    tray1_stat, tray1_mat, tray1_color = _tray(1)
+    tray2_stat, tray2_mat, tray2_color = _tray(2)
+    tray3_stat, tray3_mat, tray3_color = _tray(3)
+    tray4_stat, tray4_mat, tray4_color = _tray(4)
 
     # --- writes (gated behind enable_control; putters no-op-log when control is off/disconnected).
     #     NOT written by the loop — see the class docstring. ---
@@ -156,6 +178,7 @@ class Printer(PVGroup):
     # When the printer last answered (monotonic), and whether that's too long ago to believe.
     _heard: float | None = None
     _silent = False
+    _trays_known = True
 
     async def heard(self) -> None:
         """The readings are fresh. Called after they're written, so an old value never looks valid."""
@@ -171,6 +194,32 @@ class Printer(PVGroup):
             self._silent = True
             await self.alarms["reading"].write(status=AlarmStatus.COMM, severity=AlarmSeverity.INVALID_ALARM)
             print("[printer] no answer from the printer; readings INVALID", flush=True)
+        await self.trays_known(False)
+
+    async def trays_known(self, known: bool, why: str = "") -> None:
+        """Whether the TRAY* PVs are the printer's current word."""
+        if known == self._trays_known:
+            return
+        self._trays_known = known
+        await self.alarms["tray"].write(
+            status=AlarmStatus.NO_ALARM if known else AlarmStatus.COMM,
+            severity=AlarmSeverity.NO_ALARM if known else AlarmSeverity.INVALID_ALARM)
+        print(f"[printer] trays {'known' if known else 'INVALID'}{': ' + why if why else ''}", flush=True)
+
+    def tray(self, n: int) -> tuple:
+        """(state PV, material PV, color PV) of tray n, 1 to TRAYS."""
+        return tuple(getattr(self, f"tray{n}_{sig}") for sig in ("stat", "mat", "color"))
+
+    def tray_refusal(self, ok: print_spool.Approved) -> str:
+        """Why the approved tray can't be printed from, or "" (P2). The last check before a start."""
+        if not self._trays_known:
+            return "the printer hasn't said what's loaded"
+        if ok.tray not in range(1, TRAYS + 1):
+            return "no such tray"
+        stat, mat, color = (pv.value for pv in self.tray(ok.tray))
+        if stat not in ("loaded", "in use"):
+            return f"tray {ok.tray} is {stat or 'unknown'}"
+        return "" if (mat, color) == (ok.material, ok.color) else f"tray {ok.tray} isn't what was approved"
 
     async def _require_control(self, what: str):
         """Return the connected printer if writes are allowed, else log why and return None."""
@@ -256,14 +305,16 @@ class Printer(PVGroup):
             # last check, at the lowest layer: never over a job, whoever started it (P3)
             if self.stat.value != "idle" or self.job.value:
                 raise print_spool.NotApproved("printer busy")
-            filename, gcode = print_spool.claim(self._spool, job, time.time())
-            await self._starter(filename, gcode)
+            ok = print_spool.claim(self._spool, job, time.time())
+            if why := self.tray_refusal(ok):
+                raise print_spool.NotApproved(why)
+            await self._starter(ok.filename, ok.gcode, ok.tray)
         except Exception as exc:  # noqa: BLE001 (a refusal or a failed upload: say so, don't raise)
             why = str(exc) if isinstance(exc, print_spool.NotApproved) else f"start failed: {exc!r}"
             print(f"[printer] START {job!r} refused: {why}", flush=True)
             await self.start_msg.write(why[:39])
             return value
-        print(f"[printer] START {job}: sent {filename}", flush=True)
+        print(f"[printer] START {job}: sent {ok.filename}, tray {ok.tray}", flush=True)
         await self.start_msg.write("")
         await self.start_rbv.write(job)
         return value
@@ -298,18 +349,26 @@ def pv_table() -> list[str]:
 
 # CC2 state codes -> STAT. machine_status says what the printer is doing; while it runs a job (2),
 # sub_status says which phase. Source: pycentauri 0.9.1's cc2.py mapping (observed, not from an
-# Elegoo document), plus 2075 seen here mid-print (2026-12-06). Not yet checked against our printer
-# through a full print: docs/design/printer-jobs.md §8 Q4. A code not in these tables shows as
-# state:<machine>/<sub> instead of a guess: "printing" for an unknown code could hide a pause or a
-# finished job, and those are what a notification acts on. Map it here once it's been seen.
-STATES = ("idle", "heating", "homing", "leveling", "printing", "pausing", "paused", "resuming",
-          "stopping", "stopped", "complete", "filament", "error")
-_MACHINE = {0: "idle", 1: "idle", 3: "filament", 4: "filament", 5: "leveling", 6: "error"}
+# Elegoo document), checked and completed on our printer, 2026-12-28 (docs/design/printer-session.md):
+#   0, 1066    "preparing": no phase of its own to report. 0 just after a start; 1066 between steps, up
+#              to 27 s, and for ~2 s now and then mid-print. Not "printing": nothing is being laid down.
+#   2402       resumed, for 1-3 s before it says printing
+#   machine 11 a file arriving over the network (sub_status 3000, 3001), for under a second
+#   2504, 2077 each last under 0.1 s, so polling almost never sees "stopped" or "complete": don't wait
+#              for them. A job is over when the printer is idle.
+# A code not in these tables shows as state:<machine>/<sub> instead of a guess: "printing" for an
+# unknown code could hide a pause or a finished job, and those are what a notification acts on. Map it
+# here once it's been seen, and in the filament rule's quiet states if FIL is 0 then (alarms.yaml).
+STATES = ("idle", "uploading", "preparing", "heating", "homing", "leveling", "printing", "pausing",
+          "paused", "resuming", "stopping", "stopped", "complete", "filament", "error")
+_MACHINE = {0: "idle", 1: "idle", 3: "filament", 4: "filament", 5: "leveling", 6: "error",
+            11: "uploading"}
 _JOB_PHASE = {
+    0: "preparing", 1066: "preparing",
     1045: "heating", 1096: "heating", 1405: "heating", 1906: "heating",
     2801: "homing", 2802: "homing", 2901: "leveling", 2902: "leveling",
     2075: "printing",
-    2501: "pausing", 2502: "paused", 2505: "paused", 2401: "resuming",
+    2501: "pausing", 2502: "paused", 2505: "paused", 2401: "resuming", 2402: "resuming",
     2503: "stopping", 2504: "stopped", 2077: "complete",
 }
 _SPEED_NAME = {v: k for k, v in {"silent": 0, "balanced": 1, "sport": 2, "ludicrous": 3}.items()}
@@ -364,6 +423,27 @@ async def _push_status(g: Printer, st) -> None:
     await g.heard()
 
 
+_TRAY_STATE = {0: "empty", 1: "loaded", 2: "in use"}     # measured, 2026-12-28
+
+
+async def _push_trays(g: Printer, canvas) -> None:
+    """Map a pycentauri CanvasStatus onto TRAY*. The only place that turns the printer's tray ids (from
+    0) into the numbers on its screen (from 1)."""
+    unit = next((u for u in canvas.canvas_list if u.connected), None)
+    if unit is None:
+        return await g.trays_known(False, "no CANVAS connected")
+    by_id = {t.tray_id: t for t in unit.tray_list}
+    for n in range(1, TRAYS + 1):
+        t = by_id.get(n - 1)
+        state = _TRAY_STATE.get(t.status, f"state:{t.status}") if t else "empty"
+        # an empty tray keeps the last spool's label: don't pass that on
+        name, color = (t.filament_name, t.filament_color) if t and state != "empty" else ("", "")
+        for pv, value in zip(g.tray(n), (state, name[:39], color.upper()[:39])):
+            await pv.write(value)
+    await g.tray_act.write(canvas.active_tray_id + 1 if canvas.active_tray_id in range(TRAYS) else 0)
+    await g.trays_known(True)
+
+
 async def watch_silence(group: Printer, limit_s: float = SILENT_S) -> None:
     """Its own task, because the loop that talks to the printer is the one that hangs when it's gone."""
     while True:
@@ -391,7 +471,7 @@ async def cc2_loop(group: Printer, host: str, access_code: str, control: bool,
             group._set_light = printer.set_light if control or light else None
             print(f"[printer] connected {host} (control={'ON' if control else 'read-only'}"
                   f"{', light allowed' if light and not control else ''})", flush=True)
-            first = True
+            first, trays_at = True, float("-inf")
             while True:
                 st = await printer.status()
                 if first:  # dump the raw payload once so we can verify/refine the field mapping
@@ -399,6 +479,13 @@ async def cc2_loop(group: Printer, host: str, access_code: str, control: bool,
                     first = False
                 await _push_status(group, st)
                 await asyncio.sleep(POLL_S)
+                if time.monotonic() - trays_at >= TRAY_POLL_S:
+                    trays_at = time.monotonic()
+                    try:
+                        await _push_trays(group, await asyncio.wait_for(printer.canvas_status(), TRAY_WAIT_S))
+                    except Exception as exc:  # noqa: BLE001 (its own request: the readings go on)
+                        await group.trays_known(False, repr(exc))
+                    await asyncio.sleep(POLL_S)
         except Exception as exc:  # noqa: BLE001 (survive reboots / network blips)
             group._printer = group._set_light = None
             print(f"[printer] {host} error ({exc!r}); retry in 5s", flush=True)
@@ -413,17 +500,28 @@ async def cc2_loop(group: Printer, host: str, access_code: str, control: bool,
 
 # The sim's job: (phase, seconds, machine_status, sub_status), walked in order. The codes are the
 # printer's own, so the sim runs the real driver's mapping (_push_status), not its own. It behaves as
-# the real one was measured to (printer-jobs.md §8 Q4): 1066, which has no word yet, just before the
-# first layer; no "complete" at the end, but straight to idle with PROG at 100 and the name cleared;
-# and FIL 0 except while printing, dropping ~3 s before the end.
+# the real one was measured to (printer-session.md, 2026-12-28): 1066 just before the first layer; no
+# "complete" at the end, but straight to idle with PROG at 100 and the name cleared; and FIL 0 except
+# while printing, dropping ~3 s before the end. It can't pause.
 SIM_JOB = "benchy_sim_ECC2_0.4_PLA+_0.20mm_Standard_with_a_name_longer_than_forty_chars.gcode"
 SIM_LAYERS, SIM_LAYER_S = 200, 1.5
 SIM_PHASES = (("heating", 8, 2, 1405), ("homing", 4, 2, 2801), ("leveling", 6, 2, 2901),
-              ("state:2/1066", 4, 2, 1066), ("printing", SIM_LAYERS * SIM_LAYER_S, 2, 2075))
+              ("preparing", 4, 2, 1066), ("printing", SIM_LAYERS * SIM_LAYER_S, 2, 2075))
 SIM_NEVER = float("-inf")       # `elapsed` for a printer that hasn't run a job
-# A stopped job: the driver's codes, but the times, and PROG staying where it was, are guesses: nobody
-# has watched the real one stop (§8 Q12).
-SIM_STOP = (("stopping", 3, 2, 2503), ("stopped", 3, 2, 2504))
+# A stopped job: 1 to 9 s of stopping, then idle with PROG and LAYER back at 0, and the filament left in
+# the head. The real one also says "stopped", for too short a time to be polled.
+SIM_STOP = (("stopping", 5, 2, 2503),)
+# What was in the trays that day, down to the empty one's old label: (id, name, color, status)
+SIM_TRAYS = ((0, "PLA+", "#000000", 1), (1, "PLA Silk", "#F88D36", 1), (2, "ABS", "#FFF242", 0),
+             (3, "PLA+", "#FFFFFF", 1))
+
+
+def sim_canvas(head: int | None = None):
+    """A pycentauri-shaped CanvasStatus with tray `head` (from 1) in the head."""
+    trays = [SimpleNamespace(tray_id=i, filament_name=name, filament_color=color,
+                             status=2 if head == i + 1 else status) for i, name, color, status in SIM_TRAYS]
+    return SimpleNamespace(active_tray_id=-1 if head is None else head - 1,
+                           canvas_list=[SimpleNamespace(connected=1, tray_list=trays)])
 
 
 def sim_status(elapsed: float, job: str = SIM_JOB, task: str = "sim-0001", light: int = 1,
@@ -456,6 +554,9 @@ def sim_status(elapsed: float, job: str = SIM_JOB, task: str = "sim-0001", light
                 break
             since_stop -= dur
     running = machine == 2
+    left_in_head = stopped is not None and not running and printed > 0
+    if stopped is not None and not running:
+        printed = 0.0
     done = min(SIM_LAYERS, int(printed / SIM_LAYER_S))
     # LAYER is the layer being printed, as on the real one: 1 during the first, 2 once it's done.
     layer = min(SIM_LAYERS, done + 1) if printed else 0
@@ -473,7 +574,7 @@ def sim_status(elapsed: float, job: str = SIM_JOB, task: str = "sim-0001", light
              "CurrentFanSpeed": {"ModelFan": 230 if sub == 2075 else 0},
              "LightStatus": {"SecondLight": light},
              "_cc2": {"machine_status": machine, "sub_status": sub, "speed_mode": 1,
-                      "filament_detected": int(sub == 2075 and remaining > 3),
+                      "filament_detected": int(left_in_head or (sub == 2075 and remaining > 3)),
                       "exception_status": [],
                       "remaining_time_sec": int(remaining)}},
     )
@@ -487,7 +588,8 @@ async def sim_loop(group: Printer, idle: bool = False, speed: float = 1.0,
     total = sum(p[1] for p in SIM_PHASES) / speed
     print(f"[printer] SIM mode: {'idle' if idle else f'one fake {SIM_LAYERS}-layer job'} "
           f"(a job takes ~{total:.0f} s; no pycentauri needed).", flush=True)
-    now = {"t0": None if idle else time.monotonic(), "job": SIM_JOB, "n": 1, "light": 1, "stopped": None}
+    now = {"t0": None if idle else time.monotonic(), "job": SIM_JOB, "n": 1, "light": 1, "stopped": None,
+           "tray": 1, "head": None}         # the tray this job prints from, and the one in the head
 
     def answering() -> bool:
         return not (unplug and Path(unplug).exists())
@@ -496,16 +598,21 @@ async def sim_loop(group: Printer, idle: bool = False, speed: float = 1.0,
         return SIM_NEVER if now["t0"] is None else (time.monotonic() - now["t0"]) * speed
 
     async def push():
-        await _push_status(group, sim_status(elapsed(), now["job"], f"sim-{now['n']:04d}", now["light"],
-                                             now["stopped"]))
+        st = sim_status(elapsed(), now["job"], f"sim-{now['n']:04d}", now["light"], now["stopped"])
+        if st.raw["_cc2"]["sub_status"] == 2075:
+            now["head"] = now["tray"]       # swapped just before the first layer, not at the start
+        elif group.stat.value == "printing" and now["stopped"] is None:
+            now["head"] = None              # finished: it pulls the filament back
+        await _push_status(group, st)
+        await _push_trays(group, sim_canvas(now["head"]))
 
     def told() -> None:
         if not answering():
             raise ConnectionError("no answer")
 
-    async def starter(filename: str, _gcode: bytes):
+    async def starter(filename: str, _gcode: bytes, tray: int):
         told()
-        now.update(t0=time.monotonic(), job=filename, n=now["n"] + 1, stopped=None)
+        now.update(t0=time.monotonic(), job=filename, n=now["n"] + 1, stopped=None, tray=tray)
         await push()                    # so a second START right behind this one finds it busy
 
     async def stopper():

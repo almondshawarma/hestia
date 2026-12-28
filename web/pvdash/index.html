@@ -33,7 +33,7 @@ nav{position:fixed;top:0;left:0;right:0;height:var(--nav-h);z-index:100;border-b
 .hero{padding-top:calc(var(--nav-h) + 3rem);padding-bottom:1.2rem}
 .eyebrow{font-family:var(--font-mono);font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:var(--amber);opacity:.8;display:block;margin-bottom:.8rem}
 .hero h1{font-family:var(--font-display);font-size:clamp(2.2rem,6vw,3.6rem);font-weight:500}
-.hero h1 .dot{color:var(--amber)}
+.hero h1 .dot{color:var(--amber);width:auto;height:auto;background:none}
 .hero p{font-family:var(--font-body);font-size:1rem;color:var(--white-dim);margin-top:.6rem;max-width:60ch}
 .toolbar{display:flex;align-items:center;gap:1rem;margin-bottom:.4rem;flex-wrap:wrap}
 .filter{flex:1;max-width:420px;background:var(--near-black);border:1px solid var(--border);color:var(--white);
@@ -67,7 +67,11 @@ nav{position:fixed;top:0;left:0;right:0;height:var(--nav-h);z-index:100;border-b
 .row.stale .sig{opacity:.5}
 .row .val{max-width:62%;overflow:hidden;text-overflow:ellipsis}
 .row.minor .val{color:#d9b07a}            /* MINOR: last-known readback, not a fresh reading */
-.row.invalid .val{color:var(--ash)}       /* INVALID: the IOC says it doesn't know */
+.row.invalid .val{color:var(--ash)}       /* INVALID: the IOC says it doesn't know; the value is its last */
+.was{color:var(--white-muted);font-size:10px;margin-right:.35rem}
+.card-flag{font-family:var(--font-mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#a24b57;margin-left:auto;margin-right:.7rem}
+.card-flag:empty{display:none}
+.swatch{display:inline-block;width:10px;height:10px;border-radius:50%;border:1px solid var(--white-muted);margin-right:.45rem;vertical-align:-1px}
 /* control rows (writable PVs) sit in their own block above the readbacks */
 .ctls{display:flex;flex-direction:column;gap:.1rem;margin-bottom:.5rem;padding-bottom:.5rem;border-bottom:1px solid var(--amber-border)}
 .ctls:empty{display:none}
@@ -211,10 +215,10 @@ function ensureCard(area, dev){
   const a = ensureArea(area);
   const card = document.createElement('div'); card.className = 'card';
   const short = dev.split(':').slice(2).join(':');   // PRINT1, BME1, ...
-  card.innerHTML = `<div class="card-top"><span class="card-label">${area}</span><span class="card-title">${short}</span></div>`
+  card.innerHTML = `<div class="card-top"><span class="card-label">${area}</span><span class="card-flag"></span><span class="card-title">${short}</span></div>`
     + `<div class="ctls"></div><div class="rows"></div>`;
   a.gridEl.appendChild(card);
-  return (cards[dev] = {card, rowsEl: card.querySelector('.rows'), ctlsEl: card.querySelector('.ctls'), rows:{}, area});
+  return (cards[dev] = {card, rowsEl: card.querySelector('.rows'), ctlsEl: card.querySelector('.ctls'), flagEl: card.querySelector('.card-flag'), rows:{}, area});
 }
 function ensureRow(c, sig, isControl){
   if (c.rows[sig]) return c.rows[sig];
@@ -397,10 +401,21 @@ function renderControl(row, name, sig, pvs){
   }
 }
 function setToggle(btn, on, known){
-  btn.classList.toggle('on', !!on);
+  on = known && !!on;                          // a device that isn't answering is neither on nor off
+  btn.classList.toggle('on', on);
   btn.classList.remove('pending');
-  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  btn.setAttribute('aria-pressed', known ? String(on) : 'mixed');
   btn.querySelector('.tlabel').textContent = known ? (on ? 'on' : 'off') : '—';
+}
+
+// --- the printer's trays: PRINT1:TRAY<n>:{STAT,MAT,COLOR} are one row per tray, named TRAY<n>. The
+// lit one is in the head, so TRAY:ACT needs no row of its own (/watch lists every PV as it is).
+function trayText(pvs, tray){
+  const at = sig => (pvs[`${tray}:${sig}`] || {}).value || '';
+  const state = at('STAT'), color = /^#[0-9A-F]{6}$/i.test(at('COLOR')) ? at('COLOR') : null;
+  if (state === 'empty' || !state) return esc(state || '—');
+  return (color ? `<span class="swatch" style="background:${color}" title="${color}"></span>` : '')
+    + esc(at('MAT') || 'not set up') + (state === 'loaded' ? '' : ` <span class="u">${esc(state)}</span>`);
 }
 
 // --- pictures. The gateway lists the devices you may take a picture of (`snapshots`: a TV's
@@ -471,7 +486,10 @@ async function tick(){
   document.getElementById('empty').hidden = names.length > 0;
   let liveCount = 0;
   for (const name of names){
-    const {area, dev, sig} = split(name), info = pvs[name];
+    let {area, dev, sig} = split(name); const info = pvs[name];
+    const tray = /^(TRAY\d+):(\w+)$/.exec(sig);
+    if (sig === 'TRAY:ACT' || (tray && tray[2] !== 'STAT')) continue;     // shown in the tray's row
+    if (tray) sig = tray[1];
     const isCtl = writable.has(name);
     const c = ensureCard(area, dev), row = ensureRow(c, sig, isCtl);
     const stale = !info.connected || (Date.now()/1000 - info.ts) > STALE_MS/1000;
@@ -479,11 +497,17 @@ async function tick(){
     row.classList.toggle('stale', stale);
     if (isCtl){ renderControl(row, name, sig, pvs); continue; }
     row.classList.toggle('minor', info.severity === 1);
-    row.classList.toggle('invalid', info.severity === 3);
+    const lost = info.severity === 3;
+    row.classList.toggle('invalid', lost);
     const valEl = row.querySelector('.val');
-    valEl.innerHTML = fmt(info.value) + (info.units ? ` <span class="u">${esc(info.units)}</span>` : '');
-    valEl.title = typeof info.value === 'string' && info.value.length > 24 ? info.value : '';
-    if (typeof info.value === 'number' && !stale){
+    if (sig === 'STAT') c.flagEl.textContent = lost ? 'no answer' : '';
+    const heard = info.value !== null && info.value !== undefined && info.value !== '';
+    valEl.innerHTML = (lost && heard ? '<span class="was">was</span>' : '')
+      + (tray ? trayText(pvs, name.replace(/:STAT$/, '')) : fmt(info.value))
+      + (info.units ? ` <span class="u">${esc(info.units)}</span>` : '');
+    valEl.title = lost ? `the last value: ${dev} isn't answering`
+      : typeof info.value === 'string' && info.value.length > 24 ? info.value : '';
+    if (typeof info.value === 'number' && !stale && !lost){
       const arr = (hist[name] = hist[name] || []); arr.push(info.value);
       if (arr.length > HMAX) arr.shift();
       drawSpark(row.querySelector('.spark'), arr);

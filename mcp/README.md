@@ -6,7 +6,9 @@ Exposes the apartment's control system to an LLM as MCP tools, so Claude (or any
 
 **Tools:** `list_pvs`, `describe`, `get_pv`, `get_history` (InfluxDB), `set_pv`, `tv_screenshot`
 (what the living-room TV shows now, as an image), `snapshot` (a picture of a device now: the
-printer's own camera, or a TV's screen). Both are reads, logged under your name.
+printer's own camera, or a TV's screen). Both are reads, logged under your name. `printer_status` is
+everything the 3D printer reports in one call, including what's in its four trays and whether it's
+answering at all.
 
 Where print jobs are on (`HESTIA_MCP_PRINT=1`; the simulated printer only, for now): `print_prepare`
 (slice a model, get the bed picture), `print_submit` (ask for approval) and `print_jobs` (which also lists the pictures taken while a job printed). The first two

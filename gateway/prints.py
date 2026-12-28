@@ -37,9 +37,9 @@ import slicing
 from access import UNKNOWN, Person, may_print
 
 TTL_S = 30 * 60             # an approval is for a bed picture at most this old
-START_TIMEOUT_S = 30.0      # T_START is TBD (Q3): a guess, good enough for the sim
+START_TIMEOUT_S = 30.0      # T_START. The printer showed a job within 1.6 s (Q3), upload not included
 CLAIM_S = 60.0              # how long the IOC has to claim an approval
-STOP_TIMEOUT_S = 60.0       # T_STOP is TBD (Q12). With the put, inside the bot's 90 s wait
+STOP_TIMEOUT_S = 60.0       # T_STOP. Measured: 11 s at most (Q12). With the put, inside the bot's 90 s wait
 STOP_SETTLE_S = 5.0         # "idle" must hold this long: the printer blips idle ~2 s as a job starts
 BLIND_S = 120.0             # out of sight this long, someone could have printed something short
 OVER = ("idle", "complete", "stopped")      # not "error": a faulted printer may still be hot
@@ -51,7 +51,10 @@ WATCH_S = 2.0
 # When to take a picture, in order (P17). LAYER is 1 during the first layer and 2 once it's done; it
 # and PROG drop to 0 within ~4 s of a job starting, long before STAT says "printing" (the historian,
 # 7 of 7 jobs, 2026-12-07 to 12-11), so the last job's values can't trigger one.
+# On a short print PROG jumps (0 to 12 % on a 100-layer cube), so "10 %" can come before "first layer".
 MILESTONES = (("first layer", "LAYER", 2), ("10 %", "PROG", 10), ("50 %", "PROG", 50))
+WRONG_TRAY = "wrong tray"       # one more picture, if what's in the head isn't what was approved (P2)
+TRAYS = (1, 2, 3, 4)            # as numbered on the printer's screen
 PICTURE_TRIES, PICTURE_RETRY_S = 3, 15.0        # then it's posted without one: Stop still matters
 OPEN = ("prepared", "waiting")
 
@@ -62,7 +65,8 @@ CREATE TABLE IF NOT EXISTS print_jobs (
     model_sha256 TEXT NOT NULL, gcode_sha256 TEXT NOT NULL, filename TEXT NOT NULL,
     seconds INTEGER, grams REAL, layers INTEGER,
     requester TEXT NOT NULL, frontend TEXT NOT NULL, recommendation TEXT,
-    decided_by TEXT, decided_at REAL, task_id TEXT, reason TEXT, warnings TEXT
+    decided_by TEXT, decided_at REAL, task_id TEXT, reason TEXT, warnings TEXT,
+    tray INTEGER, tray_color TEXT
 );
 CREATE TABLE IF NOT EXISTS print_pictures (
     job TEXT NOT NULL, n INTEGER NOT NULL, taken_at REAL NOT NULL, milestones TEXT NOT NULL,
@@ -91,8 +95,10 @@ class PrintDesk:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.executescript(SCHEMA)
-        if "warnings" not in {r["name"] for r in self._db.execute("PRAGMA table_info(print_jobs)")}:
-            self._db.execute("ALTER TABLE print_jobs ADD COLUMN warnings TEXT")
+        have = {r["name"] for r in self._db.execute("PRAGMA table_info(print_jobs)")}
+        for column, kind in (("warnings", "TEXT"), ("tray", "INTEGER"), ("tray_color", "TEXT")):
+            if column not in have:
+                self._db.execute(f"ALTER TABLE print_jobs ADD COLUMN {column} {kind}")
         self._db.execute("UPDATE print_jobs SET state='unconfirmed', reason='the gateway restarted "
                          "during the start: look at the printer' WHERE state='starting'")
         self._stale("the gateway restarted after the bed picture: prepare it again")
@@ -209,6 +215,8 @@ class PrintDesk:
         done = {m for p in had for m in p["milestones"].split(", ")}
         now = {s: self._read(s) for s in ("LAYER", "PROG", "LAYERS", "ETA")}
         due = [m for m, sig, at in MILESTONES if m not in done and (now[sig] or 0) >= at]
+        if WRONG_TRAY not in done and (now["LAYER"] or 0) >= 1 and self._wrong_tray(rec):
+            due.append(WRONG_TRAY)
         if not due:
             self._tries = 0
             return
@@ -238,8 +246,62 @@ class PrintDesk:
         if not ours or self._read("STAT") in (None, *OVER) or not (had := self.pictures(ours[0]["id"])):
             return []
         rec, people = ours[0], self.gw.people()
-        return [{**had[-1], "name": rec["name"], "requester": rec["requester"],
+        return [{**had[-1], "tray": rec["tray"], "tray_in_use": self._read("TRAY:ACT"),
+                 "name": rec["name"], "requester": rec["requester"],
                  "requester_discord": people.discord_of(rec["requester"]) if people else None}]
+
+    # --- the trays (P2, Q6) ---------------------------------------------------------------------------
+    def trays(self) -> list[dict] | None:
+        """What the printer says is in each tray, or None if it isn't saying."""
+        out = []
+        for n in TRAYS:
+            state, material, color = (self._read(f"TRAY{n}:{sig}") for sig in ("STAT", "MAT", "COLOR"))
+            if not state:
+                return None
+            out.append({"tray": n, "state": state, "material": material or "", "color": color or ""})
+        return out
+
+    def pick_tray(self, material: str, want) -> tuple[dict | None, str]:
+        """(the tray to print from, why there's none). It never chooses between two: the printer did,
+        on 2026-12-28, and the part came out white. By the filament's name, because PLA+ and PLA Silk
+        are both type "PLA"."""
+        if (trays := self.trays()) is None:
+            return None, "the printer isn't saying what's in its trays"
+        loaded = "; ".join(f"tray {t['tray']}: {t['material']} {t['color']}" for t in trays
+                           if t["state"] in ("loaded", "in use")) or "nothing"
+        fit = [t for t in trays if t["state"] in ("loaded", "in use")
+               and t["material"] == material]     # exactly: the IOC compares the same way
+        if want is not None:
+            if type(want) is not int or want not in TRAYS:
+                return None, f"tray is a number from {TRAYS[0]} to {TRAYS[-1]}"
+            fit = [t for t in fit if t["tray"] == want]
+            if not fit:
+                return None, f"tray {want} doesn't hold {material}. Loaded: {loaded}"
+        if not fit:
+            return None, f"no tray holds {material}. Loaded: {loaded}"
+        if len(fit) > 1:
+            return None, f"more than one tray holds {material}: say which (tray). Loaded: {loaded}"
+        return fit[0], ""
+
+    def _tray_changed(self, rec: dict) -> str | None:
+        """Why this job's tray is no longer the one it was prepared for, or None."""
+        tray, why = self.pick_tray(rec["material"], rec["tray"])
+        if tray is None:
+            return why
+        if tray["color"] != rec["tray_color"]:
+            return (f"tray {rec['tray']} was {rec['tray_color']} when this was prepared and is "
+                    f"{tray['color']} now: prepare it again")
+        return None
+
+    def _wrong_tray(self, rec: dict) -> bool:
+        """Is something else in the head than what was approved? Asked once the first layer has begun:
+        the last job's filament stays in until just before that. The same filament from another tray
+        (the printer's own auto-refill) is fine."""
+        active = self._read("TRAY:ACT")
+        if not active or active == rec["tray"] or (trays := self.trays()) is None:
+            return False
+        now = trays[active - 1]
+        return (now["material"], now["color"]) != (rec["material"], rec["tray_color"])
 
     # --- the printer --------------------------------------------------------------------------------
     def _read(self, signal: str):
@@ -247,8 +309,8 @@ class PrintDesk:
         return None if severity >= 3 else value
 
     def not_ready(self) -> str | None:
-        """Why a print can't start now, or None. Filament isn't checked, though P2 asks for it: this
-        printer unloads it after every job, so FIL is 0 whenever it's idle (measured, §8 Q4)."""
+        """Why no print can start now, or None. What this one needs loaded is pick_tray's. FIL can't say:
+        the printer unloads after a finished job, so it's 0 then (measured, §8 Q4)."""
         stat, nozzle = self._read("STAT"), self._read("NOZ:RBV")
         if stat is None or not nozzle:              # 0 degC: the IOC hasn't heard from the printer
             return "the printer isn't answering"
@@ -292,11 +354,16 @@ class PrintDesk:
             return no("model must be base64", 400)
         if len(model) > MAX_MODEL:
             return no(f"the model is over {MAX_MODEL // 1024} KB", 413)
-        kind, preset = req.get("kind"), req.get("preset")
+        kind, preset, tray = req.get("kind"), req.get("preset"), None
+        if isinstance(preset, str) and preset in self.slicer.presets:       # else make() says so
+            tray, why = self.pick_tray(self.slicer.presets[preset].material, req.get("tray"))
+            if tray is None:
+                return no(why, 409)
         try:
             made, limits = slicing.make(self.slicer, model, kind, preset)
         except slicing.SliceRefused as exc:
             return no(str(exc), exc.code, exc.verdict)
+        assert tray is not None                     # make() refuses a preset that doesn't exist
         # The picture comes after the slice, so it's as fresh as it can be. Logged under the
         # requester's name like any picture. No picture, no job: it's what the person approves on.
         code, img, meta = self.gw.snapshot(frontend, claim, self.device, via=via)
@@ -309,12 +376,14 @@ class PrintDesk:
         print_spool._path(self.spool, job, "-bed.jpg").write_bytes(img)
         self._exec("INSERT INTO print_jobs(id, created, expires, state, name, kind, preset, material, "
                    "model_sha256, gcode_sha256, filename, seconds, grams, layers, requester, frontend, "
-                   "warnings) VALUES (?,?,?,'prepared',?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   "warnings, tray, tray_color) VALUES (?,?,?,'prepared',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                    (job, now, now + self.ttl_s, name, kind, preset, limits.material,
                     print_spool.sha256(model), sha, f"hestia-{job}-{name}.gcode", made.seconds,
-                    made.grams, made.layers, person.name, frontend, "; ".join(made.warnings) or None))
+                    made.grams, made.layers, person.name, frontend, "; ".join(made.warnings) or None,
+                    tray["tray"], tray["color"]))
         return self._answer(person, frontend, "prepare", job, 200, "done", seconds=made.seconds,
                             grams=made.grams, layers=made.layers, material=limits.material,
+                            tray=tray["tray"], tray_color=tray["color"],
                             size_mm=list(made.size_mm), slicer_warnings=list(made.warnings),
                             expires=now + self.ttl_s, printer=self.not_ready() or "ready",
                             picture_taken_at=float(meta["X-Taken-At"]))
@@ -333,7 +402,7 @@ class PrintDesk:
             return no("no such job", 404)
         if rec["requester"] != person.name:
             return no(f"{rec['requester']} prepared this one: it's theirs to submit")
-        if why := self.not_ready():
+        if why := self.not_ready() or self._tray_changed(rec):
             return no(why, 409)
         advice = str(req.get("recommendation") or "").strip()[:500]
         if not advice:
@@ -387,7 +456,7 @@ class PrintDesk:
             bad = self._decider(frontend, person, job)
             if bad or rec is None:
                 return no(*(bad or ("no such job", 404)))
-            if why := self.not_ready():
+            if why := self.not_ready() or self._tray_changed(rec):
                 return no(why, 409)
             code, img, _meta = self.gw.snapshot(frontend, claim, self.device, via=via)
             if code != 200:
@@ -410,7 +479,8 @@ class PrintDesk:
         if chan is None or not chan.connected:
             return "failed", "the printer's IOC is offline", None
         print_spool.approve(self.spool, job, filename=rec["filename"], gcode_sha256=rec["gcode_sha256"],
-                            approved_by=person.name, expires=now + CLAIM_S)
+                            approved_by=person.name, expires=now + CLAIM_S, tray=rec["tray"],
+                            material=rec["material"], color=rec["tray_color"])
         try:
             chan.write([job], wait=True, timeout=self.start_timeout_s)
         except Exception as exc:  # noqa: BLE001 (it may have got there: only the printer can say)
@@ -510,7 +580,8 @@ def handle_get(desk: PrintDesk, frontend: str, person: Person, what: str, q: dic
         return 403, {"ok": False, "error": "only a resident can see print jobs"}
     if what == "jobs" and person is not UNKNOWN:
         desk.tick()
-        return 200, {"jobs": [{**j, "pictures": desk.pictures(j["id"])} for j in desk.jobs()], "printer": desk.not_ready() or "ready",
+        return 200, {"jobs": [{**j, "pictures": desk.pictures(j["id"])} for j in desk.jobs()],
+                     "printer": desk.not_ready() or "ready", "trays": desk.trays(),
                      "presets": {n: p.material for n, p in desk.slicer.presets.items()}}
     if what == "picture":
         img = desk.picture((q.get("job") or [""])[0], (q.get("n") or [""])[0])

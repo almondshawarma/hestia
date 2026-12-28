@@ -21,10 +21,10 @@ rules:
     # The printer pulls the filament back at the end of every job and only loads it again just before
     # the first layer, so FIL is 0 when idle and all through heating and leveling. This lists the
     # states where that's normal, not the ones where it's a fault, so a pause code nobody has mapped
-    # yet still alarms. state:2/1066 is the unmapped step just before printing (seen 2026-12-07).
+    # yet still alarms. "preparing" was "state:2/1066" until the IOC got a word for it (2026-12-28).
     unless:
       pv: HES:LR:PRINT1:STAT
-      in: [idle, heating, homing, leveling, "state:2/1066", stopping, stopped, complete, filament]
+      in: [idle, uploading, preparing, heating, homing, leveling, stopping, stopped, complete, filament]
     severity: warning
     message: "The Centauri lost its filament during a job. Load a spool, then resume at the printer."
 

@@ -234,7 +234,8 @@ four 47 %. The touchscreen and the power switch stay the real way to stop it.
 - **E and F** therefore used a start command that names the tray, after checking that the printer was
   idle and the tray loaded with the right filament. E asked for tray 1 and got it. That alone proved little,
   because others report that the printer falls back to tray 1 on a request it can't use, so F asked for
-  tray 2, and got it.
+  tray 2, and got it: the part came out in tray 2's green and orange silk (Aman). The printer knows one
+  color per tray, so it calls that spool orange.
 - **F ran to layer 4** before the stop, not just to heating, to see which tray it loaded.
 
 **What the printer does:**
@@ -258,6 +259,10 @@ four 47 %. The touchscreen and the power switch stay the real way to stop it.
   10 % picture comes before the first-layer one.
 
 **Not measured:** the cube, a picture's delay behind real life, and the slicer's device tab.
+
+**Fixed since, 2026-12-28, on the sim and not deployed:** the words (1066 and `2/0` are "preparing", 2402
+"resuming", 11 "uploading"), the end message, the dashboard's lost printer, and the tray named in a start.
+The limit on state words stays not met: nobody has compared the screen at the other steps.
 
 ## Afterwards
 

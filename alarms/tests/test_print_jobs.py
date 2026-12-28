@@ -108,8 +108,8 @@ def test_every_outcome_is_one_we_can_word():
 
 @pytest.mark.parametrize("end,allowed", [
     (ending(), {"finished"}),
-    (ending(progress=43, last=43), {"stopped", "failed"}),                  # PROG stays put
-    (ending(progress=0, last=43), {"stopped", "failed"}),                   # PROG resets
+    (ending(progress=0, last=43), {"stopped", "failed"}),                   # a stop, as measured
+    (ending(progress=43, last=43), {"stopped", "failed"}),                  # never seen, but not a finish
     (ending(seen=("printing", "stopping", "idle"), progress=43, last=43), {"stopped"}),
     (ending(seen=("printing", "stopped", "idle"), progress=99, last=99), {"stopped"}),
     (ending(seen=("printing", "error"), progress=60, last=60), {"failed"}),
@@ -124,6 +124,17 @@ def test_the_outcome_rule(end, allowed):
 def test_the_message_has_what_you_would_walk_over_to_check():
     _, message, _ = describe(ending())
     assert message == f"`{NAME}` · 100 % · layer 312 · took 1 h 00 min"
+
+
+def test_a_stopped_print_says_how_far_it_got():
+    """The real one, part F: stopped at 18 %, layer 4. The message said "0 %"."""
+    def at(t):
+        if t < 60 or t >= 660:
+            return "idle", "", 0.0 if t >= 660 else 100.0, 0 if t >= 660 else 100, 0, 200.0
+        return ("stopping" if t >= 650 else "printing"), NAME, 18.0, 4, 100, 220.0
+    (_, end), = poll(JobWatch(DEV), at, end=900)
+    assert (end.progress, end.last_progress, end.layer, end.layers) == (0, 18, 4, 100)
+    assert "· 18 % · layer 4 of 100 ·" in describe(end)[1]
 
 
 # --- the picture, and Discord ---------------------------------------------------------------------

@@ -23,15 +23,30 @@ from gateway_client import GatewayClient, GatewayDown
 POLL_S = 5.0
 
 
+_COLORS = {"black": (0, 0, 0), "white": (255, 255, 255), "gray": (128, 128, 128), "red": (220, 30, 30),
+           "orange": (245, 140, 40), "yellow": (250, 230, 50), "green": (40, 160, 60),
+           "blue": (40, 90, 210), "purple": (130, 60, 170), "pink": (240, 130, 180), "brown": (120, 75, 40)}
+
+
+def color_word(color) -> str:
+    """The nearest plain word for a tray's #RRGGBB, for someone about to pick up their phone and tap."""
+    m = re.fullmatch(r"#([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})", str(color or ""))
+    if not m:
+        return "color not set"
+    rgb = [int(x, 16) for x in m.groups()]
+    return min(_COLORS, key=lambda w: sum((a - b) ** 2 for a, b in zip(rgb, _COLORS[w])))
+
+
 def describe_job(job: dict) -> discord.Embed:
     """What someone needs to decide. The recommendation is a model's text: it's labelled as that and
     cut short, and in an embed it can't ping anyone."""
     h, m = divmod(round((job.get("seconds") or 0) / 60), 60)
     e = discord.Embed(title=f"Print {job['name']}?", color=0xE88C2A,
-                      description=f"{job['requester']} wants to print this. Is the bed clear, and is "
-                                  f"{job['material']} loaded?")
+                      description=f"{job['requester']} wants to print this. Is the bed clear?")
     e.add_field(name="Takes", value=f"{h} h {m:02d} min" if h else f"{m} min")
     e.add_field(name="Uses", value=f"{job.get('grams') or 0:.0f} g of {job['material']}")
+    e.add_field(name="From", value=f"tray {job.get('tray')}, set up as {job['material']}, "
+                                   f"{color_word(job.get('tray_color'))}")
     e.add_field(name="Settings", value=f"{job['preset']}, {job.get('layers')} layers")
     if job.get("warnings"):
         e.add_field(name="The slicer warns", inline=False,
@@ -165,7 +180,8 @@ def buttons(job: str) -> discord.ui.View:
     return view
 
 
-HEADLINES = {"first layer": "First layer done", "10 %": "10 % done", "50 %": "Halfway"}
+HEADLINES = {"first layer": "First layer done", "10 %": "10 % done", "50 %": "Halfway",
+             "wrong tray": "⚠️ Printing from the wrong tray"}
 
 
 def describe_update(u: dict) -> str:
@@ -180,6 +196,9 @@ def describe_update(u: dict) -> str:
         bits.append(f"about {left} min left")
     look = (f"No picture: {u['error']}. Have a look at the printer if you can." if u.get("error") else
             "Does it look right? If not, any resident can stop it.")
+    if "wrong tray" in due:
+        look = (f"It was approved for tray {u.get('tray')}, and the printer is using tray "
+                f"{u.get('tray_in_use') or '?'}. {look}")
     return f"{' · '.join(bits)}\n{look} (<t:{int(u['taken_at'])}:t>)"
 
 
@@ -204,14 +223,15 @@ async def post_waiting(channel, gw: GatewayClient, posted: set) -> None:
 
 async def post_updates(channel, gw: GatewayClient, posted: set) -> None:
     """The picture with Stop under it, and Stop without the picture if there is none. The asker is
-    pinged for the first layer only: that's when most prints go wrong."""
+    pinged for the first layer, when most prints go wrong, and for a wrong tray."""
     for u in await asyncio.to_thread(gw.print_updates):
         if (u["job"], u["n"]) in posted:
             continue
         img = None if u.get("error") else await asyncio.to_thread(gw.print_picture, u["job"], n=u["n"])
         if not img and not u.get("error"):
             u = {**u, "error": "it couldn't be fetched"}
-        who = u.get("requester_discord") if "first layer" in u["milestones"] else None
+        urgent = any(m in u["milestones"] for m in ("first layer", "wrong tray"))
+        who = u.get("requester_discord") if urgent else None
         await channel.send(content=(f"<@{who}> " if who else "") + describe_update(u),
                            view=stop_view(u["task_id"]), allowed_mentions=ping(who),
                            **({"file": discord.File(io.BytesIO(img), "print.jpg")} if img else {}))

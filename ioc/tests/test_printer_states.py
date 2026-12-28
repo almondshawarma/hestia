@@ -62,13 +62,16 @@ def test_the_sims_layer_counts_like_the_real_one():
     (2, 2501, "pausing"), (2, 2502, "paused"), (2, 2505, "paused"), (2, 2401, "resuming"),
     (2, 2503, "stopping"), (2, 2504, "stopped"), (2, 2077, "complete"),
     (3, 1133, "filament"), (5, 0, "leveling"), (6, 0, "error"),
+    # seen on 2026-12-28, in the measurement session
+    (2, 0, "preparing"), (2, 1066, "preparing"), (2, 2402, "resuming"),
+    (11, 3000, "uploading"), (11, 3001, "uploading"),
 ])
 def test_each_known_code_has_its_word(machine, sub, want):
     assert p.state_word(machine, sub) == want
     assert want in p.STATES
 
 
-@pytest.mark.parametrize("machine,sub", [(2, 9999), (2, 0), (7, 0), (None, None)])
+@pytest.mark.parametrize("machine,sub", [(2, 9999), (7, 0), (None, None)])
 def test_an_unknown_code_is_shown_not_guessed(machine, sub):
     """'printing' for a code nobody has seen could hide a pause or a finished job."""
     assert p.state_word(machine, sub) == f"state:{machine}/{sub}"
@@ -99,7 +102,7 @@ def test_the_sim_walks_every_phase_in_order_then_idles():
         if not seen or seen[-1] != word:
             seen.append(word)
         t += 0.5
-    assert seen == ["heating", "homing", "leveling", "state:2/1066", "printing", "idle"]
+    assert seen == ["heating", "homing", "leveling", "preparing", "printing", "idle"]
     assert seen == [ph[0] for ph in p.SIM_PHASES] + ["idle"]
 
 
@@ -118,25 +121,27 @@ def test_the_sim_goes_through_the_real_mapping():
 JOB, GCODE = "abcd1234", b"; sim G-code"
 
 
-def approved(spool, expires=None, sha=None):
+def approved(spool, expires=None, sha=None, tray=1, material="PLA+", color="#000000"):
     p.print_spool.gcode_path(spool, JOB).write_bytes(GCODE)
     p.print_spool.approve(spool, JOB, filename="hestia-abcd1234-cube.gcode", approved_by="olive",
                           gcode_sha256=sha or p.print_spool.sha256(GCODE),
-                          expires=time.time() + 60 if expires is None else expires)
+                          expires=time.time() + 60 if expires is None else expires,
+                          tray=tray, material=material, color=color)
 
 
-def start(spool, job=JOB, elapsed=p.SIM_NEVER, starter=True, times=1):
+def start(spool, job=JOB, elapsed=p.SIM_NEVER, starter=True, times=1, trays=p.sim_canvas):
     """Write START:VAL `times` times on a printer in the given sim state -> (group, what was sent)."""
     sent = []
 
-    async def send(filename, gcode):
-        sent.append((filename, gcode))
+    async def send(filename, gcode, tray):
+        sent.append((filename, gcode, tray))
 
     async def go():
         _pvdb, g = p.build()
         g._spool = spool
         g._starter = send if starter else None
         await p._push_status(g, p.sim_status(elapsed))
+        await p._push_trays(g, trays())
         for _ in range(times):
             await g.start.write(job)
         return g
@@ -146,7 +151,7 @@ def start(spool, job=JOB, elapsed=p.SIM_NEVER, starter=True, times=1):
 def test_an_approved_job_is_sent_once(tmp_path):
     approved(tmp_path)
     g, sent = start(tmp_path, times=2)
-    assert sent == [("hestia-abcd1234-cube.gcode", GCODE)]
+    assert sent == [("hestia-abcd1234-cube.gcode", GCODE, 1)]
     assert g.start_rbv.value == JOB and g.start_msg.value == "no approval for this job"
 
 
@@ -183,6 +188,90 @@ def test_the_real_printer_has_no_start_path(tmp_path):
     g, sent = start(tmp_path, starter=False)
     assert sent == [] and g.start_msg.value == "start isn't built for this printer"
     assert "_starter" not in inspect.getsource(p.cc2_loop)
+
+
+@pytest.mark.parametrize("change,why", [
+    ({"tray": 3, "material": "ABS", "color": "#FFF242"}, "tray 3 is empty"),       # its old label says ABS
+    ({"tray": 4}, "tray 4 isn't what was approved"),                               # PLA+ too, but white
+    ({"tray": 2}, "tray 2 isn't what was approved"),                               # PLA Silk isn't PLA+
+    ({"tray": 0}, "no such tray"), ({"tray": 5}, "no such tray"),
+])
+def test_a_start_checks_the_tray_it_names(tmp_path, change, why):
+    approved(tmp_path, **change)
+    g, sent = start(tmp_path)
+    assert sent == [] and g.start_msg.value == why and len(why) < 40
+
+
+def test_no_start_when_the_trays_are_unknown(tmp_path):
+    approved(tmp_path)
+    g, sent = start(tmp_path, trays=lambda: SimpleNamespace(active_tray_id=-1, canvas_list=[]))
+    assert sent == [] and g.start_msg.value == "the printer hasn't said what's loaded"
+
+
+# --- the trays ----------------------------------------------------------------------------------
+def tray_pvs(g):
+    return [tuple(pv.value for pv in g.tray(n)) for n in range(1, p.TRAYS + 1)]
+
+
+def test_the_real_payload_reads_as_the_screen_shows_it():
+    """The printer's own answer after part D (2026-12-28), through the driver's own model."""
+    from pycentauri import CanvasStatus
+    trays = [{"tray_id": i, "filament_name": n, "filament_type": t, "filament_color": c, "status": s}
+             for i, n, t, c, s in ((0, "PLA+", "PLA", "#000000", 1), (1, "PLA Silk", "PLA", "#F88D36", 1),
+                                   (2, "ABS", "ABS", "#FFF242", 0), (3, "PLA+", "PLA", "#FFFFFF", 2))]
+    real = CanvasStatus.from_payload({"canvas_info": {
+        "active_canvas_id": 0, "active_tray_id": 3, "auto_refill": False,
+        "canvas_list": [{"canvas_id": 0, "connected": 1, "tray_list": trays}]}, "error_code": 0})
+    _pvdb, g = p.build()
+    asyncio.run(p._push_trays(g, real))
+    assert tray_pvs(g) == [("loaded", "PLA+", "#000000"), ("loaded", "PLA Silk", "#F88D36"),
+                           ("empty", "", ""), ("in use", "PLA+", "#FFFFFF")]
+    assert g.tray_act.value == 4                        # its id 3 is the screen's 4
+    asyncio.run(p._push_trays(g, p.sim_canvas()))
+    assert g.tray_act.value == 0                        # -1: nothing in the head
+
+
+def test_unanswered_trays_go_invalid_alone_and_the_readings_carry_on(monkeypatch):
+    import pycentauri
+    pvdb, g = p.build()
+    fake, asked = FakePrinter(), []
+
+    async def status():
+        asked.append("status")
+        return live_status()
+
+    async def canvas_status():
+        asked.append("canvas")
+        if asked.count("canvas") == 2:
+            await asyncio.sleep(60)                     # one lost answer
+        return p.sim_canvas(1)
+    fake.status, fake.canvas_status = status, canvas_status
+
+    async def connect(host, **k):
+        return fake
+    monkeypatch.setattr(pycentauri, "CC2Printer", SimpleNamespace(connect=connect))
+    monkeypatch.setattr(p, "POLL_S", 0.03)
+    monkeypatch.setattr(p, "TRAY_POLL_S", 0.2)
+    monkeypatch.setattr(p, "TRAY_WAIT_S", 0.2)
+    seen = []
+
+    async def go():
+        await g.lost()
+        task = asyncio.ensure_future(p.cc2_loop(g, "h", "code", False))
+        until = time.monotonic() + 1.5
+        while time.monotonic() < until:
+            await asyncio.sleep(0.03)
+            seen.append((g.stat.alarm.severity, g.tray1_mat.alarm.severity, g.tray1_mat.value))
+        task.cancel()
+    asyncio.run(go())
+    runs = [x for i, x in enumerate(seen) if i == 0 or x != seen[i - 1]]
+    assert (0, 3, "PLA+") in runs and runs[-1] == (0, 0, "PLA+")       # lost, last values kept, then back
+    assert not any(a == b == "canvas" for a, b in zip(asked, asked[1:]))
+
+
+def test_the_tray_wait_leaves_time_for_a_reading():
+    """P13 and P15 together: a lost tray answer plus the gaps around it stays under the silence limit."""
+    assert p.TRAY_WAIT_S + 2 * p.POLL_S < p.SILENT_S / 2 and p.TRAY_POLL_S > 2 * p.POLL_S
 
 
 # --- the light: its own permission, and never a quiet no-op ------------------------------------
@@ -302,6 +391,8 @@ def test_every_reading_goes_invalid_together_and_keeps_its_value():
         assert {n for n, s in sev.items() if s == 3} == set(READINGS) and len(READINGS) > 15
         assert g.stat.value == "printing" and g.noz_rbv.value == 219
         await p._push_status(g, live_status())
+        assert {n for n, s in severities(pvdb).items() if s == 3} == {n for n in READINGS if ":TRAY" in n}
+        await p._push_trays(g, p.sim_canvas())          # asked for on their own, so back on their own
         assert set(severities(pvdb).values()) == {0}
     asyncio.run(go())
 
@@ -352,6 +443,7 @@ def test_no_start_on_a_printer_that_isnt_answering(tmp_path):
         _pvdb, g = p.build()
         g._spool, g._starter = tmp_path, send
         await p._push_status(g, p.sim_status(p.SIM_NEVER))
+        await p._push_trays(g, p.sim_canvas())
         await g.lost()
         await g.start.write(JOB)
         return g
@@ -405,11 +497,13 @@ def test_the_real_printer_has_no_stop_path_yet():
     assert "_stopper" not in inspect.getsource(p.cc2_loop)
 
 
-def test_a_stopped_sim_job_goes_through_the_printers_codes():
+def test_a_stopped_sim_job_ends_like_the_real_one():
+    """Measured 3 of 3: a few seconds of stopping, then idle, PROG and LAYER at 0, filament in the head."""
     words = []
     for t in range(100, 112):
         cc = p.sim_status(float(t), stopped=102.5).raw["_cc2"]
         words.append(p.state_word(cc["machine_status"], cc["sub_status"]))
-    assert list(dict.fromkeys(words)) == ["printing", "stopping", "stopped", "idle"]
-    over = p.sim_status(1e6, stopped=102.5)
-    assert over.filename == "" and 0 < over.progress < 100
+    assert list(dict.fromkeys(words)) == ["printing", "stopping", "idle"]
+    over = pushed(p.sim_status(1e6, stopped=102.5))
+    assert (over.job.value, over.taskid.value, over.prog.value, over.layer.value, over.fil.value) == ("", "", 0, 0, 1)
+    assert pushed(p.sim_status(1e6, stopped=5.0)).fil.value == 0         # stopped before it loaded any

@@ -14,12 +14,23 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 JOB_ID = re.compile(r"[0-9a-z]{4,20}")          # also what keeps a job id from naming another path
 
 
 class NotApproved(Exception):
     """This job may not start; the message says why (short: it has to fit a 40-byte CA string)."""
+
+
+class Approved(NamedTuple):
+    """What a resident said yes to. The tray is numbered as on the printer's screen, from 1; a start
+    always names one, because the printer picks for itself otherwise (measured, 2026-12-28)."""
+    filename: str
+    gcode: bytes
+    tray: int
+    material: str           # the tray's filament name and color when they said yes
+    color: str
 
 
 def _path(spool: Path, job: str, suffix: str) -> Path:
@@ -37,12 +48,13 @@ def sha256(data: bytes) -> str:
 
 
 def approve(spool: Path, job: str, *, filename: str, gcode_sha256: str, approved_by: str,
-            expires: float) -> None:
+            expires: float, tray: int, material: str, color: str) -> None:
     """Gateway only: write the approval record, whole or not at all."""
     dest = _path(spool, job, ".approved.json")
     tmp = dest.with_suffix(".tmp")
     tmp.write_text(json.dumps({"job": job, "filename": filename, "gcode_sha256": gcode_sha256,
-                               "approved_by": approved_by, "expires": expires}), encoding="utf-8")
+                               "approved_by": approved_by, "expires": expires, "tray": tray,
+                               "material": material, "color": color}), encoding="utf-8")
     os.replace(tmp, dest)
 
 
@@ -51,8 +63,8 @@ def revoke(spool: Path, job: str) -> None:
     _path(spool, job, ".approved.json").unlink(missing_ok=True)
 
 
-def claim(spool: Path, job: str, now: float) -> tuple[str, bytes]:
-    """IOC only: use up the job's approval -> (the name to print it under, the G-code)."""
+def claim(spool: Path, job: str, now: float) -> Approved:
+    """IOC only: use up the job's approval -> what to print, and from which tray."""
     record = _path(spool, job, ".approved.json")
     used = _path(spool, job, ".used.json")
     try:
@@ -62,11 +74,12 @@ def claim(spool: Path, job: str, now: float) -> tuple[str, bytes]:
     try:
         rec = json.loads(used.read_text(encoding="utf-8"))
         gcode = gcode_path(spool, job).read_bytes()
-        filename, expires, want = str(rec["filename"]), float(rec["expires"]), rec["gcode_sha256"]
+        expires, want = float(rec["expires"]), rec["gcode_sha256"]
+        ok = Approved(str(rec["filename"]), gcode, int(rec["tray"]), str(rec["material"]), str(rec["color"]))
     except (OSError, ValueError, KeyError, TypeError):
         raise NotApproved("approval unreadable") from None
     if now > expires:
         raise NotApproved("approval expired")
     if rec.get("job") != job or sha256(gcode) != want:
         raise NotApproved("G-code isn't what was approved")
-    return filename, gcode
+    return ok

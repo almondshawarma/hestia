@@ -1,7 +1,7 @@
 """Say when a print ends, and how (docs/design/printer-jobs.md, P11).
 
-The CC2 has a "complete" code (2077), but it has never been seen: a finished job goes from printing
-straight to idle, and the file name and task id are cleared (measured from the historian, §8 Q4). So
+The CC2 has codes for "complete" and "stopped", but each lasts under 0.1 s, so polling almost never sees
+one: a job goes from running to idle, and the file name and task id are cleared (measured, §8 Q4). So
 the end of a job is the change from running to not running, held for `settle_s`, because a job also
 blips idle for ~2 s just after it starts.
 
@@ -23,9 +23,9 @@ class JobEnd:
     """What was seen of a job that just ended."""
     name: str
     seen: frozenset[str]            # every STAT word during the job, and after it until it settled
-    progress: float                 # PROG now, after the end (a finished job leaves it at 100)
+    progress: float                 # PROG now, after the end: 100 if it finished, 0 if it was stopped
     last_progress: float            # PROG the last time the job was still running (often 99)
-    layer: int
+    layer: int                      # the last one it was on (a stop resets LAYER too)
     layers: int                     # 0 when the printer doesn't say (the real one often doesn't)
     seconds: float | None           # None when we weren't watching from the start
 
@@ -44,9 +44,9 @@ def how_it_ended(end: JobEnd) -> str:
     TODO(Aman): the 5-10 lines that decide. "ended" is a safe stand-in: the message already goes out
     with the progress and a picture, it just doesn't claim an outcome. What's known:
       * A finished job (12 of 12 in the historian): end.progress is 100, last_progress is 99 or 100.
-      * A stop at the printer has never been recorded. STAT *should* pass through "stopping" and
-        "stopped" (they'd be in end.seen), but polling every 3 s can miss a short state, and nobody
-        knows yet whether PROG stays put or resets to 0.
+      * A stopped job (3 of 3, 2026-12-28): end.progress is 0, last_progress is wherever it had got to.
+        "stopping" lasted 1 to 9 s, so it's usually in end.seen but polling every 3 s can miss it.
+        "stopped" lasted under 0.1 s: don't count on it.
       * "error" in end.seen means the printer reported a fault. It may still have reached 100.
     So: which signal wins when two disagree? Calling a failed print "finished" costs more than
     calling a finished one "ended".
@@ -63,7 +63,8 @@ def _duration(seconds: float) -> str:
 def describe(end: JobEnd) -> tuple[str, str, str]:
     """(title, message, severity) for the notifier."""
     title, severity = OUTCOMES[how_it_ended(end)]
-    bits = [f"`{end.name.replace('`', '')}`", f"{end.progress:.0f} %"]
+    # how far it got: a stop resets PROG to 0, and a finish takes it from 99 to 100
+    bits = [f"`{end.name.replace('`', '')}`", f"{max(end.progress, end.last_progress):.0f} %"]
     if end.layer:
         bits.append(f"layer {end.layer}" + (f" of {end.layers}" if end.layers else ""))
     if end.seconds is not None:
@@ -77,6 +78,8 @@ class _Running:
     began: float | None
     seen: set[str] = field(default_factory=set)
     last_progress: float = 0.0
+    layer: float = 0
+    layers: float = 0
 
 
 class JobWatch:
@@ -106,6 +109,7 @@ class JobWatch:
                 # Only ever the latest value, never a maximum: PROG still reads 100 from the job
                 # before when a new one starts.
                 self._job.last_progress = progress
+                self._job.layer, self._job.layers = layer, layers
             return None
         self._watched_idle = True
         job = self._job
@@ -117,5 +121,6 @@ class JobWatch:
         if now - self._over_since < self.settle_s:
             return None
         self._job, over_since, self._over_since = None, self._over_since, None
-        return JobEnd(job.name, frozenset(job.seen), progress, job.last_progress, int(layer),
-                      int(layers), None if job.began is None else over_since - job.began)
+        return JobEnd(job.name, frozenset(job.seen), progress, job.last_progress,
+                      int(layer or job.layer), int(layers or job.layers),
+                      None if job.began is None else over_since - job.began)

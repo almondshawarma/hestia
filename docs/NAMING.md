@@ -115,6 +115,8 @@ their `HES:RM<x>:*` (see ACCESS below).
 | `SUBSTAT`| the raw vendor state code `STAT` is derived from | read |
 | `JOB`    | the job a device is running, full name (a long string, not cut at 40) | read |
 | `TASKID` | the device's own id for the current job (new per start) | read |
+| `TRAY<n>`| one filament tray, numbered as on the printer's screen: `:STAT` (`empty`/`loaded`/`in use`), `:MAT` (the name set by hand), `:COLOR` (`#RRGGBB`) | read |
+| `TRAY:ACT` | the tray whose filament is in the head, 0 = none | read |
 
 ### Switch flippers (`SW`)
 
@@ -144,7 +146,9 @@ HES:LR:LCD1:MSG         flash text on the living-room puck's LCD  (write — str
 HES:LR:LCD1:STAT        what that LCD reports it is showing        (read  — trust this one)
 HES:LR:PRINT1:LAYER     layer being printed: 0 before the first, 1 during it, 2 once it's done  (read)
 HES:LR:PRINT1:PROG      3D-print job progress % (printer is in the living room)  (read)
-HES:LR:PRINT1:STAT      idle | heating | leveling | printing | paused | complete | …  (read)
+HES:LR:PRINT1:STAT      idle | preparing | heating | leveling | printing | paused | …  (read)
+HES:LR:PRINT1:TRAY1:MAT what tray 1 was set up as, e.g. PLA+ / :COLOR / :STAT  (read)
+HES:LR:PRINT1:TRAY:ACT  the tray in the head, 1-4, 0 = none        (read)
 HES:LR:PRINT1:NOZ:VAL   nozzle setpoint / :RBV measured / :TGT active target  (write/read/read)
 HES:LR:PRINT1:LIGHT:VAL chamber light 0/1 / :RBV what the printer reports  (write/read)
 HES:LR:PRINT1:CMD:VAL   job control: pause | resume | stop         (write)

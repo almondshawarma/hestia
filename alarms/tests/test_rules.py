@@ -71,9 +71,9 @@ def test_filament_lost_mid_print_alarms_once_within_30_s(after):
 
 def test_the_quiet_states_are_ones_the_ioc_can_report():
     """A typo here would bring the false alarm back."""
-    unmapped = {"state:2/1066"}
-    assert runout_rule().unless_in - unmapped <= set(printer_ioc.STATES)
-    assert printer_ioc.state_word(2, 1066) in unmapped     # mapped now? use its word in the rule
+    quiet = runout_rule().unless_in
+    assert quiet <= set(printer_ioc.STATES)
+    assert {printer_ioc.state_word(2, 1066), printer_ioc.state_word(11, 3000)} <= quiet    # FIL is 0 in both
 
 
 @pytest.mark.parametrize("unless", ["idle", "{pv: X}", "{in: [idle]}", "{pv: X, in: idle}"])

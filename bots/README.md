@@ -28,7 +28,7 @@ report nothing back), 🔒 refused (with the reason).
 ## Print approvals and Stop (sim only for now)
 
 `print_cards.py` shows each print waiting for a resident's OK as a card: the bed picture, the estimate,
-what the asker's Claude thinks, and **Approve** / **Reject**. Off unless `HESTIA_PRINT_CARDS_CHANNEL_ID`
+the tray it prints from, what the asker's Claude thinks, and **Approve** / **Reject**. Off unless `HESTIA_PRINT_CARDS_CHANNEL_ID`
 is set, and only useful with a gateway that has the simulated printer
 ([design](../docs/design/printer-jobs.md)).
 
@@ -39,6 +39,7 @@ use the printer's touchscreen or power switch.
 
 While a print Hestia started is running, the same channel gets a picture after the first layer, at 10 %
 and at 50 %, each with Stop under it. The bot doesn't judge the picture; it asks people to look.
+If the printer is using another tray than the approved one, it says so at once and pings the requester.
 
 ## Set up
 
