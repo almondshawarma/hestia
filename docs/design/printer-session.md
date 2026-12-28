@@ -2,8 +2,8 @@
 
 **Tier 2:** it heats and moves the shared printer, on commands from the server. Part of
 [`printer-jobs.md`](printer-jobs.md) §8, whose questions (Q2 to Q9, Q12) it answers.
-**Status:** plan drafted by Claude 2026-12-28, not run. Aman went through the pass limits the same day
-and had two changed (a cap on the start time, and what G can show). **Don't move them after the session.**
+**Status:** run 2026-12-28; see [Results](#results-2026-12-28). Five of the six limits passed. Aman went through
+the limits beforehand and had two changed (a cap on the start time, and what G can show). **Don't move them.**
 
 **Need:** know how the real printer uploads, starts, pauses, stops and ends, because Hestia's version of
 all five is tested only against a simulator that guesses.
@@ -211,10 +211,59 @@ stop being shown as live? Switch it on: do they come back alone, and after how l
 This doesn't show that a printer lost **mid-print** isn't reported as a finished print: with no job
 running, there is nothing to report as ended.
 
+## Results, 2026-12-28
+
+Run by Aman at the printer, 21:34 to 23:14 UTC, firmware 02.01.01.13 (as read
+2026-12-06). Claude read the recordings.
+
+| Limit | Result | |
+|---|---|---|
+| **Start**, no tap | 4 of 4 | pass |
+| **T_START**, slowest at most 40 s | 1.6 s, 1.5 s, under 0.1 s, under 0.1 s (E and F are timed from the moment of sending; C and D include starting the program, about 1.5 s) | pass |
+| **Stop**, idle within 50 s, targets at 0 | 3.3 s (heating), 10.3 s (layer 3), 10.9 s (layer 4) | pass, 3 of 3 |
+| **State words** agree at every step of E | compared on the touchscreen only while paused, where they agree. Two codes had no word, so `STAT` read `state:2/1066` for up to 27 s at a time | **not met** |
+| **Lost printer**, INVALID within 30 s, back without help | 26 s after the last ping reply; valid again 10 s after its first reply, about 35 s after switching on | pass |
+| **End message**, within 2 min with a picture | 15 s | pass |
+
+Three passes out of three still allow a true success rate as low as 37 % (95 % one-sided), and four of
+four 47 %. The touchscreen and the power switch stay the real way to stop it.
+
+**Changed during the session:**
+- **D printed from the wrong tray:** white, tray 4, though the file asks for `T0`. The driver's start
+  command names no tray, so the printer chose. It was PLA+ too, so nothing was at risk.
+- **E and F** therefore used a start command that names the tray, after checking that the printer was
+  idle and the tray loaded with the right filament. E asked for tray 1 and got it. That alone proved little,
+  because others report that the printer falls back to tray 1 on a request it can't use, so F asked for
+  tray 2, and got it.
+- **F ran to layer 4** before the stop, not just to heating, to see which tray it loaded.
+
+**What the printer does:**
+
+| | Seen |
+|---|---|
+| Codes in a job | `2/0`, 1405, (1066, 2901, 2801, 2802, 1045 in turns), 2075. First layer about 7 min after the start |
+| Upload | `11/3000`, `11/3001` for under 1 s, then the last job's 100 % and layer reset to 0 |
+| Pause | 2501, then 2502 after 4 to 6 s. The head lifts 5 mm and parks at the back. Same codes from the touchscreen |
+| A long pause | **after 5 min it turns the nozzle's heater off by itself; the bed stays at 60** (10 min seen) |
+| Resume | 2401, 2402, 2075. 19 s after a short pause, 69 s after the long one (it reheats) |
+| Stop | 2503 for 1 to 9 s while it parks, then 2504 for under 0.1 s, then idle. **`PROG` and `LAYER` go to 0.** The filament stays in the head |
+| Finish | 2077 (`complete`) for under 0.1 s, then idle. `PROG` dips to 0 and settles at 100 within 0.1 s. It unloads the filament |
+| After any job | the name and task id are cleared, and nothing on the screen blocks the next start |
+
+**Found along the way:**
+- The end message said 0 % for a print stopped at 18 %, because it reads `PROG` after the stop.
+- On the dashboard, a lost printer's readings are grey but `STAT` still reads "idle" and the light's switch
+  still looks on. Aman had to ask whether it was grey.
+- `PROG` jumps from 0 to 12 % at the first layer: the slicer counts the warm-up. On a short print, the
+  10 % picture comes before the first-layer one.
+
+**Not measured:** the cube, a picture's delay behind real life, and the slicer's device tab.
+
 ## Afterwards
 
-Tell the others that the printer is free. The three files in `~/printer-session` (`status.jsonl`,
-`notes.log`, `canvas.json`) stay on the server: only the results go in the repo.
+Tell the others that the printer is free. The files in `~/printer-session` (the recording, the notes, the
+tray lists, the ping log and the start command that names a tray) stay on the server: only the results go
+in the repo.
 
 | Result | What it changes |
 |---|---|
