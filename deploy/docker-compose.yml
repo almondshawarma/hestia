@@ -64,6 +64,7 @@ services:
     environment:
       HESTIA_PRINTER_HOST: "192.168.8.223"
       HESTIA_PRINTER_AREA: "LR"     # printer lives in the living room (docs/NAMING.md)
+      HESTIA_PRINTER_LIGHT: "1"     # allow its chamber light (LIGHT:VAL), and nothing else on it
     command: ["python", "printer_ioc.py", "--cc2"]
 
   # Servo wall-switch flipper IOC (HES:LR:SW:LIGHT:*). Same image as the puck IOC. Subscribes to

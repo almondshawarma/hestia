@@ -116,6 +116,7 @@ Scripted against the sim printer unless marked otherwise.
 | P6 | refuse a slice outside the bed volume or above the preset's temperatures, both read from the G-code and not from the slicer's summary | catches a bad preset or model before the printer | T | A4 |
 | P7 | have the IOC execute a start only for a job id whose approval record the gateway wrote to the spool (only the gateway writes it) | an accident guard, not a security one: the router LAN holds only Hestia devices and Aman, but one of Aman's own scripts or tests pointed at the house (his laptop's CA env defaults there) could still `caput` it | T | A2 |
 | P8 | keep `NOZ:VAL`, `BED:VAL` and `SPD:VAL` disabled when starts are enabled (split control flags) | least privilege: nothing in this design needs heater setpoints, and one env var keeps a stray write from reaching them | T, I | A2 |
+| P18 | allow the chamber light to be switched by anyone in a shared area, under its own flag (`HESTIA_PRINTER_LIGHT`) that opens nothing else on the printer | the camera sees little in the dark; the worst a wrong write does is a dark picture. **An exception to the review gate, approved by Aman 2026-12-27** | T | Aman |
 | P9 | report a start `confirmed` only from the printer's readbacks (job name, task id, state) | write-gateway R7 | T | A5 |
 | P10 | derive `STAT` from `machine_status` + `sub_status` as a fixed word list, show an unmapped code as `state:<m>/<s>`, and serve the full job name | "done" must be visible; ITER-PCDH.md on free-form STAT | T, D | A6 |
 | P11 | notify the requester of the job's end state with a picture within 2 min | the point of watching | T | A7 |
@@ -123,7 +124,7 @@ Scripted against the sim printer unless marked otherwise.
 | P13 | send the printer at most one request per 2 s, from one owner (the IOC) | the printer's cooldown drops answers | T, A | — |
 | P14 | let any resident stop any print from Discord, asking once to confirm and logging who; refuse a stop from every other front-end. **Starts don't ship without it** | whoever can start a machine from away must be able to stop it from away | T, D | A10 |
 | P15 | mark every printer reading INVALID when the printer hasn't answered for 30 s, and refuse to start on an INVALID one | a lost printer reads "idle" today, forever | T | A2, A6 |
-| P16 | render and slice in a container with no network, no access to the house's files, and limits on time and memory | a `.scad` is a program: it can loop forever, and it can read files. The Obelisk also runs the house | T, I | A4 |
+| P16 | render and slice in a container with no network, no access to the house's files, and limits: 2 GB of memory (no swap), 2 CPUs, 5 min. Hitting one refuses the model | a `.scad` is a program: it can loop forever, and it can read files. The Obelisk also runs the house. Measured: a corrupt 684-byte STL took 2 GB in a second; a real 7 h print needs 0.9 GB and 84 s | T, I | A4 |
 | P17 | post a picture after the first layer, at 10 % and at 50 % of a print Hestia started, with Stop on it | someone has to be able to see it going wrong | T | A7 |
 
 ## 4. Alternatives: how the person says OK
@@ -210,7 +211,7 @@ pause: a paused printer may hold its heaters on for hours (Q8).
 |---|---|---|
 | Gateway | `POST /print/prepare {model, kind: scad\|stl, preset, name}` → `{job, estimate, material, picture}` · `POST /print/submit {job, recommendation}` → sends the card · `POST /print/approve {job}` (bot front-end only, as the tapping person) · `GET /print/jobs` (**built 2026-12-27 for the sim**, with `POST /print/reject`, and `GET /print/cards` and `/print/picture` for the bot; the picture is fetched on its own, and the 30 min run from when it was taken) · `POST /snapshot {device}` (**built 2026-12-06, tests only, not deployed:** a TV's screen as PNG or a device's own camera as JPEG, one fresh frame per call, logged as `<device>:CAM`, the screenshot's rules and 30/min budget; `/screenshot` unchanged; `GET /pvs` lists the devices the person may photograph in `snapshots`; env `HESTIA_CAMERAS`). Model size cap **TBD**. Same identity, rate limit and changelog as `/write` | Aman, by PR |
 | `gateway/access.py` | **Built 2026-12-27:** `may_print` (someone with a room), and `alarms`, a front-end that acts as itself and may only take pictures of shared areas. Residents may prepare, submit and approve; still to build: stop, for any resident on any job, from the Discord bot only (**Aman, 2026-12-27**). No remote pause or resume in this version | Aman, by PR |
-| IOC (`HES:LR:PRINT1:`) | **Built 2026-12-06 (sim-tested, not deployed):** `STAT` from the CC2's codes, a fixed word list (`printer_ioc.STATES`), still a string so front-ends keep reading words (the common `:COS` enum is `ITER-PCDH.md`'s later step); new `SUBSTAT` (raw, archived), `JOB` → long string, `TASKID`. **Still to build:** `CAM:STAT`; `START:VAL` (job id) / `START:RBV` (last job sent) / `START:MSG` (why not) **built 2026-12-27, sim only**; control split into `HESTIA_PRINTER_START` and `HESTIA_PRINTER_SETPOINTS` | Aman, by PR (`docs/NAMING.md` first) |
+| IOC (`HES:LR:PRINT1:`) | **Built 2026-12-06 (sim-tested, not deployed):** `STAT` from the CC2's codes, a fixed word list (`printer_ioc.STATES`), still a string so front-ends keep reading words (the common `:COS` enum is `ITER-PCDH.md`'s later step); new `SUBSTAT` (raw, archived), `JOB` → long string, `TASKID`. **Still to build:** `CAM:STAT`; `START:VAL` (job id) / `START:RBV` (last job sent) / `START:MSG` (why not) **built 2026-12-27, sim only**; `LIGHT:VAL` under `HESTIA_PRINTER_LIGHT` **built 2026-12-28, sim-tested, not deployed** (P18); control split into `HESTIA_PRINTER_START` and `HESTIA_PRINTER_SETPOINTS` | Aman, by PR (`docs/NAMING.md` first) |
 | Spool | a volume shared by the gateway (writes sliced jobs and approval records) and the IOC (reads, uploads, and renames a record to use it up, so an approval is good for one start even across restarts). Format: `ioc/print_spool.py`, imported by both | Aman, by PR |
 | Slicer | pinned CLI on the Obelisk; presets under `slicer/presets/`, **flattened** (every inherited value written out) and naming the build plate (license check before vendoring Elegoo's profiles; ElegooSlicer itself is AGPL-3.0) | Aman, by PR |
 | MCP | `print_prepare`, `print_submit` (its answer tells Claude when to look at the pictures and that it may only advise), `print_jobs`; no approve, no stop; `snapshot(device)` **built 2026-12-06** (an image: the camera's JPEG or a TV's PNG; a read, so no write opt-in) | Aman, by PR |
@@ -258,7 +259,7 @@ prints one 20 mm cube.
 | Q7 | Camera: two viewers at once; picture latency (the gateway's `/snapshot` holds the stream for one frame). The Elegoo app is off in LAN-only mode, so it can't be disturbed (Aman, 2026-12-06) |
 | Q8 | On pause, do the heaters stay on, and for how long? |
 | Q9 | Does a second MQTT client (the slicer's device tab) disturb the IOC's session? |
-| Q10 | Can the Obelisk run the same slicer, and does it produce the same G-code as the laptop for the cube? **Half answered 2026-12-27, on the laptop:** ElegooSlicer 1.5.3.5 slices from the command line with no window, about 1 s for the cube, and twice gives the same G-code except the timestamp line. Elegoo publishes the same version for Linux (AppImage, 146 MB). See "What the slicer needs" below. Open: the Linux build in a container, and the cube against one sliced in the window |
+| Q10 | ~~Can the Obelisk run the same slicer, and does it produce the same G-code as the laptop for the cube?~~ **Answered 2026-12-28: yes.** ElegooSlicer 1.5.3.5's Linux AppImage, in an Ubuntu 24.04 container with no network, gives the laptop's G-code line for line except the timestamp, in 0.2 s and about 106 MB. See "What the slicer needs" below. Open: the cube against one sliced in the window |
 | Q11 | Do Claude Code and claude.ai show MCP elicitation requests? (Option C) |
 | Q12 | Stop (method 1022): how long until the printer reports it (T_STOP), what STAT and `PROG` show, whether the heaters go off, and where the head ends up. Do this one **before** the first full print |
 
@@ -277,13 +278,34 @@ prints one 20 mm cube.
 - **P6 can't be a plain 0 to 256 mm check.** Elegoo's start code purges at Y = -1.2 on every print, and
   the profile excludes the corner X 246 to 256, Y 0 to 20. Check the model's own moves, not the purge.
 
+**On the Obelisk**, 2026-12-28 (Ubuntu 24.04 container; no network, read-only, not root, 2 GB, 2 CPUs;
+flattened presets and the plate named). The download matched GitHub's SHA-256 (`7b3b3f08...0101afc`):
+
+| Model | Result | Time | Memory |
+|---|---|---|---|
+| 20 mm cube | same G-code as the laptop, except the timestamp | 0.2 s | 106 MB |
+| Bumpy ball, flat base, 240,000 triangles (7 h 18 min print, 38 MB of G-code) | sliced | 84 s | 0.9 GB |
+| Bumpy ball standing on a point, 499,000 triangles | refused, exit 156, no reason given | 148 s | 0.6 GB |
+| 300 mm cube | refused, exit 206, "no object fully inside" the plate | 0.1 s | 93 MB |
+| Corrupt STL (684 bytes) | **killed at the 2 GB limit** | 1 s | 2 GB |
+
+- So a bad *model* does fail with an error code and a `result.json`; bad *settings* don't.
+- `gateway/slicing.py` would have passed the corrupt file (its length is right): check that every
+  coordinate is a sensible number before the slicer sees it.
+- The AppImage bundles what looks like a real-time messaging library (`libagora_rtm_sdk`). Another
+  reason for no network.
+
 **Review gate:** Aman reviews the need and acceptance check, fixes the weights in §4, OKs the
 session, then reviews this document with the session's answers before any start path is built
 against the real printer or reaches the Obelisk. Building against the sim may start earlier.
 
 **Left before the gate:** Aman confirms the need and §2 as they now read, and the two proposals marked
-"for Aman" (the gate in §4, the light in §5). Then the slicer (Q10), P14 and P15 on the sim, and the
-session.
+"for Aman" (the gate in §4, the light in §5). Then the slicer's container, P14 and P15 on the sim, and
+the session.
+
+**Opening the rest later** (Aman, 2026-12-27: fine, after more testing), one at a time, each with its
+own flag and test: stop first (P14), then start, then pause and resume, speed. Nozzle and bed last:
+nothing in this design needs them (P8).
 
 **Open risks**, likelihood (L) and consequence (C):
 | # | Scenario | L | C | Handling |

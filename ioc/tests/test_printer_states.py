@@ -174,3 +174,101 @@ def test_the_real_printer_has_no_start_path(tmp_path):
     g, sent = start(tmp_path, starter=False)
     assert sent == [] and g.start_msg.value == "start isn't built for this printer"
     assert "_starter" not in inspect.getsource(p.cc2_loop)
+
+
+# --- the light: its own permission, and never a quiet no-op ------------------------------------
+class FakePrinter:
+    """Records every command, whichever it is."""
+    def __init__(self):
+        self.did = []
+
+    def __getattr__(self, name):
+        async def call(*a, **k):
+            self.did.append((name, *a, *k.values()))
+            if name == "status":
+                raise ConnectionError("gone")       # one pass of the loop is all these tests need
+        return call
+
+
+def connected(monkeypatch, **allow):
+    """The real cc2_loop against a fake printer, stopped while it's still connected."""
+    import pycentauri
+    fake, asked = FakePrinter(), {}
+
+    async def connect(host, **k):
+        asked.update(k)
+        return fake
+
+    monkeypatch.setattr(pycentauri, "CC2Printer", SimpleNamespace(connect=connect))
+    _pvdb, group = p.build()
+
+    async def go(then):
+        seen = asyncio.Event()
+
+        async def status():
+            seen.set()
+            await asyncio.sleep(60)
+
+        fake.status = status
+        task = asyncio.ensure_future(p.cc2_loop(group, "h", "code", **allow))
+        await asyncio.wait_for(seen.wait(), 5)
+        try:
+            return await then(group)
+        finally:
+            task.cancel()
+    return fake, asked, go
+
+
+def test_allowing_the_light_opens_nothing_else(monkeypatch):
+    fake, asked, go = connected(monkeypatch, control=False, light=True)
+
+    async def then(g):
+        await g.light_val.write(1)
+        await g.noz_val.write(210.0)
+        await g.bed_val.write(60.0)
+        await g.spd.write("sport")
+        for c in ("pause", "resume", "stop"):
+            await g.cmd.write(c)
+        await g.start.write("a-job")
+    asyncio.run(go(then))
+    assert asked["enable_control"] is True          # pycentauri has only the one switch
+    assert [d for d in fake.did if d[0] != "close"] == [("set_light", True)]
+
+
+def test_the_light_is_refused_out_loud_unless_allowed(monkeypatch):
+    fake, asked, go = connected(monkeypatch, control=False)
+
+    async def then(g):
+        with pytest.raises(RuntimeError, match="disabled"):
+            await g.light_val.write(1)
+    asyncio.run(go(then))
+    assert asked["enable_control"] is False
+    assert [d for d in fake.did if d[0] != "close"] == []
+
+
+def test_the_light_is_refused_with_no_printer_or_a_bad_value():
+    _pvdb, group = p.build()
+
+    async def go():
+        with pytest.raises(RuntimeError, match="not connected"):
+            await group.light_val.write(1)
+        with pytest.raises(ValueError):
+            await group.light_val.write(2)
+    asyncio.run(go())
+
+
+def test_a_lost_printer_takes_the_light_with_it(monkeypatch):
+    import pycentauri
+    fake = FakePrinter()                            # its status() raises
+
+    async def connect(host, **k):
+        return fake
+    monkeypatch.setattr(pycentauri, "CC2Printer", SimpleNamespace(connect=connect))
+    _pvdb, group = p.build()
+
+    async def go():
+        task = asyncio.ensure_future(p.cc2_loop(group, "h", "code", False, True))
+        await asyncio.sleep(0.2)
+        assert ("status",) in fake.did and group._set_light is None
+        task.cancel()
+    asyncio.run(go())

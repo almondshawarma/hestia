@@ -18,7 +18,8 @@ themselves and move over next; until they do, "one path" holds for the web only.
 
 1. **Kind.** Only switches (`SW:<LOAD>:VAL`), the TV's everyday controls (`TV<n>:{PWR,MUTE,APP,SRC,KEY}:VAL`,
    `VOL:STEP`), LCD messages (`LCD<n>:MSG`), dimmable lights (`{GLOBE,LAMP}<n>:{PWR,BRT}:VAL`) and
-   fans (`FAN<n>:{PWR,SPD,OSC,MODE,TMR}:VAL`) are writable, by anyone who can use the area. The printer and sensors
+   fans (`FAN<n>:{PWR,SPD,OSC,MODE,TMR}:VAL`) are writable, by anyone who can use the area. So is the printer's
+   chamber light (`PRINT<n>:LIGHT:VAL`), and nothing else on it. The rest of the printer and sensors
    are read-only, owners included. A new device class stays read-only until it's added on purpose.
 2. **Area.** Shared areas (anything not `HES:RM<x>:`) are everyone's; a room belongs to the people
    whose `rooms` list it, and to owners. The same rule filters reads and the log.
@@ -27,7 +28,8 @@ themselves and move over next; until they do, "one path" holds for the web only.
    `SPD` 1–5, `MODE` normal/natural/sleep/auto, `TMR` 1–12 h: never 0, so a remote write can't cancel
    a fan's own off timer ([design](../docs/design/devices-and-scenes.md) D9).
 4. **Pacing.** Switch writes start ≥ 3.0 s apart across every front-end, first in first out (two
-   servos on one 5 V rail brown out the ESP32). TV keys are spaced by `HESTIA_TV_KEY_GAP_S`. The
+   servos on one 5 V rail brown out the ESP32). TV keys are spaced by `HESTIA_TV_KEY_GAP_S`. Printer commands are spaced 2 s
+   apart (quick requests put it in a cooldown). The
    plate firmware should enforce its own interlock too; this is the second layer.
 5. **Rate.** More than `HESTIA_RATE_LIMIT` (20) writes a minute from one person are refused.
 6. **Readback, not echo.** Every write answers `confirmed` (with the readback), `unconfirmed` after

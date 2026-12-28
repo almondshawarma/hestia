@@ -1,4 +1,4 @@
-"""Dimmable lights and fans (docs/design/devices-and-scenes.md): values the gateway refuses before
+"""Dimmable lights, fans and the printer's light (docs/design/devices-and-scenes.md): values the gateway refuses before
 any device is involved (offline), and readback against the sim IOCs (live, marked `devices`):
 D1, D3, D9."""
 import time
@@ -8,6 +8,7 @@ import pytest
 import access
 from conftest import as_
 
+PRINTER = "HES:LR:PRINT1"
 LIGHT, FAN = "HES:RMB:GLOBE1", "HES:RMB:FAN1"
 
 
@@ -15,7 +16,7 @@ LIGHT, FAN = "HES:RMB:GLOBE1", "HES:RMB:FAN1"
     (f"{LIGHT}:BRT:VAL", 0), (f"{LIGHT}:BRT:VAL", 101), (f"{LIGHT}:PWR:VAL", 2),
     (f"{FAN}:SPD:VAL", 0), (f"{FAN}:SPD:VAL", 6), (f"{FAN}:OSC:VAL", 3),
     (f"{FAN}:MODE:VAL", "turbo"), (f"{FAN}:MODE:VAL", 1),
-    (f"{FAN}:TMR:VAL", 13),
+    (f"{FAN}:TMR:VAL", 13), (f"{PRINTER}:LIGHT:VAL", 2), (f"{PRINTER}:LIGHT:VAL", "on"),
 ])
 def test_bad_values_refused(offline, pv, value):
     gw, port = offline
@@ -47,6 +48,18 @@ def test_light_power_and_brightness_confirmed_within_2s(live):
             took = time.monotonic() - t0
             assert body["verdict"] == "confirmed" and body["rbv"] == v, body
             assert took < 2.0, (pv, took)
+
+
+@pytest.mark.devices
+def test_printer_light_follows_and_is_paced(live):
+    """The one thing on the printer anyone may switch. Confirmed by what the printer reports, and
+    two in a row are 2 s apart: quick requests put the real one in a cooldown (P13)."""
+    gw, port = live
+    t0 = time.monotonic()
+    for v in (0, 1):
+        code, body = as_(port, "rami").write(f"{PRINTER}:LIGHT:VAL", v)
+        assert body["verdict"] == "confirmed" and body["rbv"] == v, body
+    assert time.monotonic() - t0 >= 2.0
 
 
 @pytest.mark.devices
