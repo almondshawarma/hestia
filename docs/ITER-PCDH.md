@@ -116,6 +116,7 @@ Every rule in `alarms.yaml` should have a row in that table.
   build 1 already plans). The TV IOC's `NOW` PV, which reports only what the TV can prove, is the
   same habit.
 - A value that stops updating is marked stale, as an alarm on the PV, not just left at its old reading.
+  (Done for the pucks: `Reading` in `ioc/puck_ioc.py`.)
 - Calibration (the BME self-heating offset) moves from a hard-coded firmware `offset:` into the
   registry (`SDD.md`).
 

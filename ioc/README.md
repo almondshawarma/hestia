@@ -32,6 +32,11 @@ caproto-monitor HES:LR:BME1:TEMP
   setpoint back to MQTT for the ESP32 to act on, but don't trust a command without the readback.
 - v0 uses a **static** puck list (`PUCKS` dict). A later version can create PVs on MQTT
   discovery. Actuator writes will map PV `caput` → MQTT publish → ESPHome.
+- **A reading is good only while its device keeps sending it.** `puck_ioc.py` marks a PV INVALID
+  (value and timestamp kept) when its sensor goes quiet for longer than `STALE_S`, the puck goes
+  offline, the sensor sends `nan`, or all the IOC has is the copy the broker stored. INVALID updates
+  aren't archived, so a dead sensor is a gap in Grafana. If you add a sensor to `SENSOR_MAP`, give it
+  a limit too. Not covered: `LCD<n>:STAT`, which a puck only sends when a message changes.
 - Authorization is **not** done here, it's Channel Access access-security (`.acf`,
   see `deploy/`). Keep IOCs about devices, not permissions.
 

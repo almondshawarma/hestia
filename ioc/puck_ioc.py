@@ -16,6 +16,9 @@ The bridge is bidirectional for pucks with a display: writing LCD<n>:MSG (a stri
 republished to MQTT hestia/<area>/puck<n>/msg for the puck to flash on-screen, and the puck's
 echo on .../msg/state feeds LCD<n>:STAT (readback). See docs/NAMING.md.
 
+A reading is good only while its sensor keeps sending it. When it stops, the puck goes offline, or
+all we have is the copy the broker stored, the PV keeps its last value and goes INVALID (Reading).
+
 An ESP32 can't run an IOC, so the IOC runs here (Docker on the Obelisk) and subscribes to the
 broker. Channel Access is location-transparent, so this can later move to a per-room Pi with
 no client changes.
@@ -37,7 +40,7 @@ import re
 import threading
 import time
 
-from caproto import ChannelType
+from caproto import AlarmSeverity, AlarmStatus, ChannelAlarm, ChannelType
 from caproto.server import PVGroup, pvproperty, run
 
 # --- configuration -----------------------------------------------------------
@@ -62,6 +65,13 @@ SENSOR_MAP = {
     "lux": ("LUX", "lux"),
     "sound": ("MIC", "lvl"),
 }
+
+# Seconds without a live reading before its PV goes INVALID. puck.yaml sends sound every second and
+# the rest every 30 s, so the slow ones may miss two messages in a row and still be good.
+STALE_S = {"temp": 100.0, "rh": 100.0, "pres": 100.0, "lux": 100.0, "sound": 30.0}
+CHECK_S = 2.0       # how often to look
+
+_now = time.monotonic       # not the wall clock: an NTP step mustn't age every reading at once
 
 
 # NB: caproto uses the pvproperty attribute name as the PV suffix, and Channel Access
@@ -145,13 +155,64 @@ class Lcd(PVGroup):
         return value
 
 
+class Reading:
+    """One sensor's PV, and whether its value can be believed.
+
+    Good means the puck sent it within `limit` seconds. Otherwise the PV keeps its last value and
+    timestamp and goes INVALID, with the reason as its alarm status: UDF (nothing yet, or only the
+    broker's stored copy, of unknown age), TIMEOUT (it stopped), COMM (the puck is offline) or READ
+    (the sensor answered, but not with a number).
+    """
+
+    def __init__(self, channel, limit: float):
+        self.channel = channel
+        self.limit = limit
+        self.heard: float | None = None         # when the last live reading came (_now)
+        # Its own alarm (a PVGroup's PVs share one by default), INVALID from the first moment.
+        channel.alarm = ChannelAlarm(status=AlarmStatus.UDF, severity=AlarmSeverity.INVALID_ALARM)
+
+    @property
+    def good(self) -> bool:
+        return self.channel.severity < AlarmSeverity.INVALID_ALARM
+
+    async def _write(self, value: float, **alarm) -> None:
+        """verify_value=False, or caproto checks the value against its (unset) limits, finds it fine,
+        and turns INVALID back into NO_ALARM."""
+        await self.channel.write(value, verify_value=False, **alarm)
+
+    async def live(self, value: float) -> None:
+        """The puck just sent this. Value and quality go out together, as one update."""
+        if not math.isfinite(value):
+            await self.bad(AlarmStatus.READ, f"sent {value}")
+            return
+        self.heard = _now()
+        if not self.good:
+            print(f"[puck] {self.channel.pvname} is live", flush=True)
+        await self._write(value, status=AlarmStatus.NO_ALARM, severity=AlarmSeverity.NO_ALARM)
+
+    async def stored(self, value: float) -> None:
+        """The broker's retained copy: worth showing if there's nothing better, never good."""
+        if self.heard is None and math.isfinite(value):
+            await self._write(value)
+
+    async def bad(self, status: AlarmStatus, why: str) -> None:
+        if self.good:
+            print(f"[puck] {self.channel.pvname} INVALID: {why}", flush=True)
+            await self.channel.alarm.write(status=status, severity=AlarmSeverity.INVALID_ALARM)
+
+    async def check(self) -> None:
+        if self.heard is not None and _now() - self.heard > self.limit:
+            await self.bad(AlarmStatus.TIMEOUT, f"nothing for {self.limit:g} s")
+
+
 DEVICE_CLASSES = {"BME": Bme, "LUX": Lux, "MIC": Mic, "LCD": Lcd}
 
 
 def build_pucks() -> tuple[dict, dict]:
     """Instantiate device PVGroups per puck.
 
-    Returns (routes, pvdb) where routes maps (area_lc, "puck<n>", esphome_name) -> ChannelData.
+    Returns (routes, pvdb) where routes maps (area_lc, "puck<n>", esphome_name) -> Reading, and
+    (area_lc, "puck<n>", "msg") -> the LCD:STAT channel.
     """
     routes: dict = {}
     pvdb: dict = {}
@@ -165,7 +226,7 @@ def build_pucks() -> tuple[dict, dict]:
             for group in groups.values():
                 pvdb.update(group.pvdb)
             for name, (dev, attr) in SENSOR_MAP.items():
-                routes[(area.lower(), f"puck{n}", name)] = getattr(groups[dev], attr)
+                routes[(area.lower(), f"puck{n}", name)] = Reading(getattr(groups[dev], attr), STALE_S[name])
             # LCD: outbound command topic + inbound readback route. The publish topic's area
             # segment must match the firmware's topic_prefix EXACTLY (MQTT is case-sensitive)
             # firmware uses the uppercase area code, so use `area` here, not `area.lower()`.
@@ -187,6 +248,39 @@ def pv_table() -> list[str]:
     return names
 
 
+async def handle(msg, routes: dict) -> None:
+    """Put one MQTT message where it belongs; ignore the ones that aren't a puck's."""
+    parts = str(msg.topic).split("/")
+    if len(parts) < 4:
+        return
+    puck, payload = (parts[1].lower(), parts[2].lower()), msg.payload.decode(errors="ignore")
+
+    # birth message / last will: hestia/<area>/puck<n>/status -> online | offline
+    # Only offline tells us anything: a puck can be online with a dead sensor.
+    if parts[3:] == ["status"]:
+        if payload == "offline":
+            for key, reading in routes.items():
+                if key[:2] == puck and isinstance(reading, Reading):
+                    await reading.bad(AlarmStatus.COMM, "the puck is offline")
+
+    # LCD readback echo: hestia/<area>/puck<n>/msg/state -> LCD:STAT (free-form string)
+    elif parts[3:] == ["msg", "state"]:
+        channel = routes.get((*puck, "msg"))
+        if channel is not None:
+            await channel.write(payload)
+
+    # sensor telemetry: hestia/<area>/puck<n>/sensor/<name>/state -> float PV
+    elif len(parts) == 6 and parts[3] == "sensor" and parts[5] == "state":
+        reading = routes.get((*puck, parts[4]))
+        if not isinstance(reading, Reading):
+            return
+        try:
+            value = float(payload)
+        except ValueError:
+            value = math.nan            # "None", or nothing at all: not a reading either
+        await (reading.stored(value) if msg.retain else reading.live(value))
+
+
 async def mqtt_loop(routes: dict) -> None:
     """Subscribe to hestia/# and push each reading into the matching PV."""
     try:
@@ -204,29 +298,27 @@ async def mqtt_loop(routes: dict) -> None:
                 await client.subscribe("hestia/#")
                 print(f"[mqtt] connected {BROKER}:{MQTT_PORT}, subscribed hestia/#")
                 async for msg in client.messages:
-                    parts = str(msg.topic).split("/")
-                    # LCD readback echo: hestia/<area>/puck<n>/msg/state -> LCD:STAT (free-form string)
-                    if len(parts) == 5 and parts[3] == "msg" and parts[4] == "state":
-                        channel = routes.get((parts[1].lower(), parts[2].lower(), "msg"))
-                        if channel is not None:
-                            await channel.write(msg.payload.decode(errors="ignore"))
-                        continue
-                    # sensor telemetry: hestia/<area>/puck<n>/sensor/<name>/state -> float PV
-                    if len(parts) != 6 or parts[3] != "sensor" or parts[5] != "state":
-                        continue
-                    key = (parts[1].lower(), parts[2].lower(), parts[4])
-                    channel = routes.get(key)
-                    if channel is None:
-                        continue
-                    try:
-                        value = float(msg.payload.decode())
-                    except ValueError:
-                        continue
-                    await channel.write(value)
+                    await handle(msg, routes)
         except Exception as exc:  # noqa: BLE001 (keep the IOC alive across broker restarts)
             _MqttOut.client = None  # stop LCD putters from publishing to a dead client
             print(f"[mqtt] disconnected ({exc!r}); retrying in 5s")
             await asyncio.sleep(5)
+
+
+async def check_stale(routes: dict) -> None:
+    for reading in routes.values():
+        if isinstance(reading, Reading):
+            await reading.check()
+
+
+async def stale_loop(routes: dict) -> None:
+    """Runs beside every data source, so a lost broker or an unplugged cable counts too."""
+    while True:
+        try:
+            await check_stale(routes)
+        except Exception as exc:  # noqa: BLE001 (if this loop died, dead sensors would look fine again)
+            print(f"[puck] stale check failed ({exc!r}); trying again", flush=True)
+        await asyncio.sleep(CHECK_S)
 
 
 def _sim_value(name: str, t: float) -> float:
@@ -250,10 +342,9 @@ async def sim_loop(routes) -> None:
     t0 = time.monotonic()
     while True:
         t = time.monotonic() - t0
-        for (_area, _puck, name), channel in routes.items():
-            if name not in SENSOR_MAP:
-                continue  # skip non-sensor routes (e.g. the LCD:STAT string readback)
-            await channel.write(_sim_value(name, t))
+        for (_area, _puck, name), reading in routes.items():
+            if isinstance(reading, Reading):  # not the LCD:STAT string readback
+                await reading.live(_sim_value(name, t))
         await asyncio.sleep(2)
 
 
@@ -311,25 +402,30 @@ def _serial_reader(port: str, routes: dict, loop: asyncio.AbstractEventLoop) -> 
                 if not raw:
                     continue
                 for name, val in _parse_serial_line(raw.decode(errors="ignore").strip()):
-                    channel = routes.get((area, "puck1", name))
-                    if channel is not None:
-                        asyncio.run_coroutine_threadsafe(channel.write(val), loop)
+                    reading = routes.get((area, "puck1", name))
+                    if isinstance(reading, Reading):
+                        asyncio.run_coroutine_threadsafe(reading.live(val), loop)
         except Exception as exc:  # noqa: BLE001
             print(f"[serial] {port} error ({exc!r}); retrying in 3s", flush=True)
             time.sleep(3)
 
 
+_tasks: list[asyncio.Task] = []      # the event loop only keeps weak references to its tasks
+
+
 def _serial_startup_hook(port: str, routes: dict):
     async def hook(*_args):
+        _tasks.append(asyncio.ensure_future(stale_loop(routes)))
         loop = asyncio.get_event_loop()
         threading.Thread(target=_serial_reader, args=(port, routes, loop), daemon=True).start()
     return hook
 
 
 def _startup_hook(loop_coro, routes):
-    """Return an async startup hook that launches the given loop on the server's own loop."""
+    """Return an async startup hook that launches the given loop, and the stale check, on the
+    server's own loop."""
     async def hook(*_args):
-        asyncio.ensure_future(loop_coro(routes))
+        _tasks.extend(asyncio.ensure_future(loop(routes)) for loop in (loop_coro, stale_loop))
     return hook
 
 

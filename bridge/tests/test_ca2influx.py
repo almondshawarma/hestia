@@ -16,7 +16,7 @@ os.environ["HESTIA_FANS"] = "RMB:FAN1=sim"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest  # noqa: E402
-from caproto import ChannelType  # noqa: E402
+from caproto import AlarmSeverity, ChannelType  # noqa: E402
 
 import ca2influx  # noqa: E402
 
@@ -66,3 +66,14 @@ def test_setpoints_commands_constants_and_text_are_not(pvs):
 ])
 def test_numbers_are_archived_and_text_is_not(data_type, data, want):
     assert ca2influx.numeric(SimpleNamespace(data_type=data_type, data=data)) == want
+
+
+@pytest.mark.parametrize("severity,want", [
+    (AlarmSeverity.NO_ALARM, True),
+    (AlarmSeverity.MINOR_ALARM, True),          # last-known: still what the device said
+    (AlarmSeverity.MAJOR_ALARM, True),          # a real reading, past a limit
+    (AlarmSeverity.INVALID_ALARM, False),       # a quiet device's last value, or a default
+])
+def test_a_value_from_a_quiet_device_is_not_archived(severity, want):
+    update = SimpleNamespace(data=[37.5], metadata=SimpleNamespace(severity=severity))
+    assert ca2influx.is_live(update) is want

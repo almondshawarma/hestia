@@ -12,6 +12,7 @@ measurements of the world. Not archived:
   * constants (:MAX) and display text (MSG)
   * any PV whose value isn't a number (STAT, DRV, MODE:RBV, the TV's APPS...): checked by type at
     runtime, so a new text PV can't break the archive. Influx/Grafana are for numbers.
+  * any update that's INVALID: the device isn't answering, so a gap is the honest record
 
 Env: HESTIA_INFLUX_URL, HESTIA_INFLUX_TOKEN, HESTIA_INFLUX_ORG (default helios),
      HESTIA_INFLUX_BUCKET (default hestia), EPICS_CA_ADDR_LIST (every IOC's host:port), and the IOCs'
@@ -26,7 +27,7 @@ import threading
 import time
 from pathlib import Path
 
-from caproto import ChannelType
+from caproto import AlarmSeverity, ChannelType
 from caproto.threading.client import Context
 
 # --- config ------------------------------------------------------------------
@@ -51,6 +52,12 @@ def numeric(response) -> float | None:
         return float(response.data[0])
     except (TypeError, ValueError, IndexError):
         return None
+
+
+def is_live(response) -> bool:
+    """INVALID means the device isn't answering, so this is only its last value or a default. In the
+    archive it would look like a measurement made now."""
+    return int(response.metadata.severity) < AlarmSeverity.INVALID_ALARM
 
 
 def archivable(pv: str) -> bool:
@@ -121,6 +128,8 @@ def main() -> None:
                 text_pvs.add(pv_name)          # STAT, DRV, MODE:RBV...: not a time series
                 print(f"[ca2influx] {pv_name} isn't numeric; not archived", flush=True)
                 return
+            if not is_live(response):
+                return
             try:
                 point = (
                     Point("hestia")
@@ -140,7 +149,7 @@ def main() -> None:
     keepalive = []
     for pv in pvs:
         cb = make_cb(pv.name)
-        sub = pv.subscribe()          # returns a Subscription; register via add_callback
+        sub = pv.subscribe(data_type="time")   # with severity (is_live); register via add_callback
         sub.add_callback(cb)
         keepalive.append((sub, cb))
     main._keepalive = keepalive  # extra strong ref, defensive

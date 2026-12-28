@@ -139,6 +139,9 @@ How it runs day to day:
 - **Every PV in a caproto `PVGroup` shares ONE alarm by default** → per-PV severity (e.g. a
   readback that's only last-known) needs `pvproperty(..., alarm_group="<unique>")`, or the last PV
   written sets everyone's severity (see `ioc/tv_ioc.py`).
+- **A caproto `write(value, severity=INVALID_ALARM)` on a numeric PV can come out as NO_ALARM**: it
+  checks the value against its (unset) limits and that result wins, so repeated writes flicker. Pass
+  `verify_value=False`, or write the alarm on its own (see `Reading` in `ioc/puck_ioc.py`).
 - **caproto holds subscriptions AND monitor callbacks *weakly*** → keep strong refs (a list), or
   they're GC'd and silently stop delivering.
 - **caproto's threading-client monitors don't deliver on Windows** (the sync client behind

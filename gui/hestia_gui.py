@@ -134,7 +134,9 @@ class App:
         while True:
             for pv in self.pvs:
                 try:
-                    self.q.put((pv.name, float(pv.read(timeout=2).data[0])))
+                    r = pv.read(data_type="time", timeout=2)
+                    live = int(r.metadata.severity) < 3     # INVALID: the puck isn't sending this
+                    self.q.put((pv.name, float(r.data[0]) if live else None))
                 except Exception:
                     pass
             time.sleep(1.0)
@@ -144,12 +146,13 @@ class App:
         try:
             while True:
                 name, value = self.q.get_nowait()
-                got = True
+                got = got or value is not None
                 tile = self.tiles.get(name)
                 if tile:
                     val_lbl, dot = tile
-                    val_lbl.config(text=f"{value:.{self.decimals.get(name, 1)}f}")
-                    dot.config(fg=FLOW)
+                    val_lbl.config(text="—" if value is None
+                                   else f"{value:.{self.decimals.get(name, 1)}f}")
+                    dot.config(fg=MUTED if value is None else FLOW)
         except queue.Empty:
             pass
         if got:
