@@ -51,13 +51,17 @@ class Rule:
     severity: str
     message: str
     for_s: float = 0.0
+    # Quiet states: while the text PV `unless_pv` reads one of `unless_in`, the breach is normal.
+    unless_pv: str = ""
+    unless_in: frozenset[str] = frozenset()
     # runtime state
     _breaching_since: float | None = None
     _firing: bool = False
 
-    def evaluate(self, value: float, now: float):
-        """Return ('fire'|'clear'|None, ...) as the rule's edge given a new value."""
-        breach = _OPS[self.op](value, self.threshold)
+    def evaluate(self, value: float, now: float, quiet: bool = False):
+        """Return ('fire'|'clear'|None, ...) as the rule's edge given a new value. `quiet` (an
+        `unless` state) counts as no breach, so it also restarts the `for:` debounce."""
+        breach = not quiet and _OPS[self.op](value, self.threshold)
         if breach:
             if self._breaching_since is None:
                 self._breaching_since = now
@@ -70,6 +74,18 @@ class Rule:
                 self._firing = False
                 return "clear"
         return None
+
+
+def as_text(value) -> str:
+    """A CA string arrives as bytes."""
+    return value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
+
+
+def check(rule: Rule, read, now: float):
+    """Evaluate one rule; `read(pv)` returns a PV's first element. Returns (edge, value)."""
+    value = float(read(rule.pv))
+    quiet = bool(rule.unless_pv) and as_text(read(rule.unless_pv)) in rule.unless_in
+    return rule.evaluate(value, now, quiet), value
 
 
 class DiscordNotifier:
@@ -213,9 +229,16 @@ def load_rules(path: str) -> list[Rule]:
         if not m:
             print(f"[alarms] skipping rule {r.get('name')!r}: bad 'when' {r.get('when')!r}", flush=True)
             continue
+        unless = r.get("unless") or {}
+        if unless and not (isinstance(unless, dict) and unless.get("pv")
+                           and isinstance(unless.get("in"), list)):
+            print(f"[alarms] skipping rule {r.get('name')!r}: 'unless' needs pv and an in: [...] list",
+                  flush=True)
+            continue
         rules.append(Rule(name=r["name"], pv=r["pv"], op=m.group(1), threshold=float(m.group(2)),
                           severity=r.get("severity", "warning"), message=r.get("message", r["name"]),
-                          for_s=_parse_for(r.get("for"))))
+                          for_s=_parse_for(r.get("for")), unless_pv=unless.get("pv", ""),
+                          unless_in=frozenset(str(x) for x in unless.get("in", []))))
     return rules
 
 
@@ -255,8 +278,12 @@ def main() -> None:
     from caproto.threading.client import Context
     ctx = Context()
     exit_if_search_dies(ctx)
-    pv_objs = dict(zip(sorted({r.pv for r in rules}),
-                       ctx.get_pvs(*sorted({r.pv for r in rules}))))
+    names = sorted({r.pv for r in rules} | {r.unless_pv for r in rules if r.unless_pv})
+    pv_objs = dict(zip(names, ctx.get_pvs(*names)))
+
+    def read(pv: str):
+        return pv_objs[pv].read(timeout=1.0).data[0]
+
     print(f"[alarms] watching {len(pv_objs)} PVs, {len(rules)} rules "
           f"({'DRY-RUN' if args.dry_run else 'Discord'})", flush=True)
     watch = GatewayWatch(args.gateway_health, for_s=args.gateway_for) if args.gateway_health else None
@@ -267,10 +294,9 @@ def main() -> None:
         now = time.monotonic()
         for rule in rules:
             try:
-                value = float(pv_objs[rule.pv].read(timeout=1.0).data[0])
+                edge, value = check(rule, read, now)
             except Exception:  # noqa: BLE001 (unreadable PV shouldn't crash the loop)
                 continue
-            edge = rule.evaluate(value, now)
             if edge == "fire":
                 notifier.send(rule.name, f"{rule.message} ({rule.pv} = {value})", rule.severity)
             elif edge == "clear" and args.recover:
