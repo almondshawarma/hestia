@@ -54,6 +54,23 @@ class GatewayClient:
         finally:
             conn.close()
 
+    def _request(self, method: str, path: str, user: str | None) -> bytes | None:
+        """The raw body of a 200, or None."""
+        conn = http.client.HTTPConnection(self.url.hostname or "127.0.0.1", self.url.port or 80,
+                                          timeout=10.0)
+        try:
+            headers = {"Authorization": f"Bearer {self.secret}"}
+            if user:
+                headers["X-Hestia-User"] = str(user)
+            conn.request(method, path, headers=headers)
+            r = conn.getresponse()
+            data = r.read()
+            return data if r.status == 200 else None
+        except (OSError, http.client.HTTPException) as exc:
+            raise GatewayDown(str(exc)) from None
+        finally:
+            conn.close()
+
     def write(self, user, pv: str, value, via: str | None = None) -> dict:
         """-> {ok, verdict: confirmed|unconfirmed|sent|refused|error, rbv?, error}"""
         _, body = self._call("POST", "/write", user, {"pv": pv, "value": value}, via)
@@ -120,6 +137,27 @@ class GatewayClient:
         """Run a scene as this person -> {ok, verdict: ok|partial|failed|refused, steps: [write
         answers], error}. Every step is an ordinary write: same policy, readback and log."""
         return self._call("POST", "/scene", user, {"name": name}, via)[1]
+
+    # --- print jobs (docs/design/printer-jobs.md; sim only for now, so a real gateway says 404) -----
+    def print_step(self, user, step: str, body: dict, via: str | None = None) -> dict:
+        """prepare {model (base64), kind, preset, name} | submit {job, recommendation} |
+        approve {job} | reject {job} -> {ok, verdict, job, error, ...}. The gateway takes approve and
+        reject from the Discord bot only."""
+        return self._call("POST", f"/print/{step}", user, body, via)[1]
+
+    def print_jobs(self, user, via: str | None = None) -> list[dict]:
+        return self._call("GET", "/print/jobs", user, via=via)[1].get("jobs", [])
+
+    def print_cards(self) -> list[dict]:
+        """The jobs waiting for a resident's approval, for the bot to show."""
+        return self._call("GET", "/print/cards", None)[1].get("cards", [])
+
+    def print_picture(self, job: str) -> bytes | None:
+        """The bed picture a waiting job is judged on (taken when it was prepared)."""
+        try:
+            return self._request("GET", f"/print/picture?job={quote(job)}", None)
+        except GatewayDown:
+            return None
 
     def log(self, user, limit: int = 20) -> list[dict]:
         return self._call("GET", f"/log?limit={int(limit)}", user)[1].get("entries", [])

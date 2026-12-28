@@ -15,6 +15,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -32,7 +33,10 @@ sys.path.insert(0, str(GW_DIR))
 # not defaulted: a machine-wide EPICS_CA_ADDR_LIST (e.g. the Obelisk's IP) would otherwise point
 # the tests at the real house.
 CA_PORTS = {"puck_ioc.py": 5164, "switch_ioc.py": 5176, "tv_ioc.py": 5177,
-            "light_ioc.py": 5178, "fan_ioc.py": 5179}
+            "light_ioc.py": 5178, "fan_ioc.py": 5179, "printer_ioc.py": 5175}
+# The sim printer waits for a START and prints 20x faster (a job is ~16 s); its spool is a temp folder.
+SPOOL = Path(tempfile.mkdtemp(prefix="hestia-spool-"))
+SIM_ARGS = {"printer_ioc.py": ["--sim-idle", "--sim-speed", "20"]}
 os.environ["EPICS_CA_ADDR_LIST"] = " ".join(f"127.0.0.1:{p}" for p in CA_PORTS.values())
 os.environ["EPICS_CA_AUTO_ADDR_LIST"] = "no"
 os.environ["HESTIA_PRINTER_AREA"] = "LR"
@@ -43,7 +47,7 @@ os.environ["HESTIA_FANS"] = "RMB:FAN1=sim"
 import access  # noqa: E402
 import gateway  # noqa: E402
 
-SECRETS = {"web": "web-secret", "bot": "bot-secret", "mcp": "mcp-secret"}
+SECRETS = {"web": "web-secret", "bot": "bot-secret", "mcp": "mcp-secret", "alarms": "alarms-secret"}
 TOKENS = {"olive": "olive-mcp-token", "rami": "rami-mcp-token"}
 
 POLICY = f"""
@@ -140,8 +144,10 @@ def offline(tmp_path, policy_file):
 def sim_iocs():
     procs = []
     for script, port in CA_PORTS.items():
-        env = {**os.environ, "EPICS_CA_SERVER_PORT": str(port), "PYTHONUNBUFFERED": "1"}
-        procs.append(subprocess.Popen([sys.executable, str(REPO / "ioc" / script), "--sim"],
+        env = {**os.environ, "EPICS_CA_SERVER_PORT": str(port), "PYTHONUNBUFFERED": "1",
+               "HESTIA_PRINT_SPOOL": str(SPOOL)}
+        procs.append(subprocess.Popen([sys.executable, str(REPO / "ioc" / script), "--sim",
+                                       *SIM_ARGS.get(script, [])],
                                       cwd=REPO / "ioc", env=env, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL))
     yield procs

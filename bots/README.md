@@ -25,12 +25,19 @@ servos, waits for the readback and logs the command. The bot holds no Channel Ac
 Answers say what the device did: ✅ confirmed (with the readback), ⚠️ unconfirmed, 📨 sent (TV keys
 report nothing back), 🔒 refused (with the reason).
 
+## Print approvals (sim only for now)
+
+`print_cards.py` shows each print waiting for a resident's OK as a card: the bed picture, the estimate,
+what the asker's Claude thinks, and **Approve** / **Reject**. Off unless `HESTIA_PRINT_CARDS_CHANNEL_ID`
+is set, and only useful with a gateway that has the simulated printer
+([design](../docs/design/printer-jobs.md)).
+
 ## Set up
 
 1. Discord Developer Portal → **New Application** → **Bot** → *Reset Token* → `deploy/.env` as
    `HESTIA_DISCORD_TOKEN` (never commit it). Enable **Message Content Intent**.
 2. OAuth2 → URL Generator → scopes `bot` + `applications.commands`; perms: Send Messages, Read
-   Message History, Embed Links. Invite to your server.
+   Message History, Embed Links, Attach Files (pictures of a print). Invite to your server.
 3. `cp policy.example.yaml policy.yaml`; add each person's Discord id (right-click → *Copy User ID*).
 4. Set `HESTIA_GW_SECRET_BOT` in `deploy/.env` (the gateway reads the same one).
 

@@ -127,6 +127,7 @@ services:
       HESTIA_GW_SECRET_WEB: "${HESTIA_GW_SECRET_WEB:-}"
       HESTIA_GW_SECRET_BOT: "${HESTIA_GW_SECRET_BOT:-}"
       HESTIA_GW_SECRET_MCP: "${HESTIA_GW_SECRET_MCP:-}"
+      HESTIA_GW_SECRET_ALARMS: "${HESTIA_GW_SECRET_ALARMS:-}"   # pictures of shared areas only
       # TV screenshots (docs/design/tv-screenshot.md): where each TV's capture service is, and its
       # key. Both from deploy/.env; unset = POST /screenshot answers 404 for every TV.
       HESTIA_SCREENS: "${HESTIA_SCREENS:-}"
@@ -204,13 +205,17 @@ services:
     depends_on: [hestia-gateway]
 
   # Alarm bot — polls PVs, posts threshold breaches to #alerts via the bot token (REST-only, so no
-  # gateway clash with hestia-bot). Rules in alarms.yaml (mounted). See alarms/.
+  # gateway clash with hestia-bot). Rules in alarms.yaml (mounted). It also says when a print ends,
+  # with a picture it asks the gateway for (HESTIA_GW_SECRET_ALARMS in ./.env; unset = text only).
+  # Built from the repo root because it shares bots/gateway_client.py. See alarms/.
   hestia-alarms:
-    build: ../alarms
+    build:
+      context: ..
+      dockerfile: alarms/Dockerfile
     image: hestia/alarms:latest
     restart: unless-stopped
     network_mode: host
-    env_file: [./.env]              # HESTIA_DISCORD_TOKEN, HESTIA_GUILD_ID
+    env_file: [./.env]              # HESTIA_DISCORD_TOKEN, HESTIA_GUILD_ID, HESTIA_GW_SECRET_ALARMS
     environment:
       EPICS_CA_ADDR_LIST: "192.168.8.10 192.168.8.10:5075 192.168.8.10:5076 192.168.8.10:5077"
       EPICS_CA_AUTO_ADDR_LIST: "no"
@@ -218,6 +223,8 @@ services:
       # R17: alarm when the write gateway is not operational for 60 s (host network, so the
       # gateway's loopback-only port is reachable here)
       HESTIA_GATEWAY_HEALTH_URL: "http://127.0.0.1:8098/health"
+      HESTIA_GATEWAY_URL: "http://127.0.0.1:8098"
+      HESTIA_PRINT_JOBS: "HES:LR:PRINT1"      # say when this printer's jobs end; empty = don't
     volumes:
       - ../alarms/alarms.yaml:/app/alarms.yaml:ro
     depends_on: [hestia-ioc-puck]

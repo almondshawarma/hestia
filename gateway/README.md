@@ -56,6 +56,7 @@ scheduler (`sched`), the person's name in the policy).
 | `POST /snapshot {device}` | A picture of a device now: a TV's screen (`image/png`, as above) or the device's own camera (`image/jpeg`; the printer's is 640×360, inside the enclosure), with the same headers. Same rules and the same 30/min budget as a screenshot; a camera is logged as `<device>:CAM`. 404 for a device with neither ([design](../docs/design/printer-jobs.md)) |
 | `GET /scenes` | `{scenes: [{name, title, pvs}], error}`: the scenes this person can see |
 | `POST /scene {name}` | `{ok, verdict: ok \| partial \| failed \| refused, scene, steps: [write answers], elapsed_s, error}`; `error` names every step that didn't confirm |
+| `POST /print/{prepare,submit,approve,reject}`, `GET /print/{jobs,cards,picture}` | Print jobs, **sim only**: 404 unless `HESTIA_PRINT_SIM=1` and `HESTIA_PRINT_SPOOL` are set. Residents only; approve and reject only from the Discord bot ([design](../docs/design/printer-jobs.md), `prints.py`) |
 | `GET /log[?limit=n]` | `{entries: [{id, ts, person, frontend, pv, value, verdict, reason, rbv, rbv_severity, rbv_ts}]}` |
 | `GET /health` | `{status: operational \| partly \| not, reasons: [...]}` |
 
@@ -70,7 +71,7 @@ HESTIA_POLICY=bots/policy.yaml HESTIA_GW_SECRET_WEB=dev \
 
 Env: `HESTIA_POLICY`, `HESTIA_GW_DB` (SQLite file, default `gateway/gateway.db`),
 `HESTIA_GW_BIND` (default `127.0.0.1`), `HESTIA_GW_PORT` (8098),
-`HESTIA_GW_SECRET_{WEB,BOT,MCP,SCHED}`, `HESTIA_SCENES` (default `scenes/scenes.yaml`, gitignored;
+`HESTIA_GW_SECRET_{WEB,BOT,MCP,SCHED,ALARMS}` (the alarm bot acts as itself and may only take pictures of shared areas), `HESTIA_SCENES` (default `scenes/scenes.yaml`, gitignored;
 see `scenes/scenes.example.yaml`), `HESTIA_SWITCH_GAP_S` (3.0), `HESTIA_TV_KEY_GAP_S` (1.0, a
 placeholder until the key-timing experiment), `HESTIA_RATE_LIMIT` (20/min),
 `HESTIA_GW_SNAPSHOTS` (default `snapshots/` next to the log; empty turns it off),
@@ -87,7 +88,7 @@ half-done. The alarm bot posts to Discord if the gateway stops being operational
 ## Tests
 
 ```
-pip install -r gateway/requirements.txt -r mcp/requirements.txt pytest
+pip install -r gateway/requirements.txt -r mcp/requirements.txt pytest   # + discord.py for the print card's
 python -m pytest gateway -m "not devices"     # policy, privacy, auth, fail-closed, health, remote MCP: ~1.5 min
 python -m pytest gateway -m devices           # starts the sim IOCs on test ports: about a minute
 ```
@@ -99,5 +100,5 @@ waits about two minutes for an MCP server that crashed on import, and fails. Wit
 the whole fast suite runs in about 80 s (measured on Windows, Python 3.12); most of that is the
 remote-MCP tests starting a server.
 
-The device tests run the sim IOCs on CA ports 5164/5176/5177 and override `EPICS_CA_ADDR_LIST`,
+The device tests run the sim IOCs on CA ports 5164 and 5175-5179 and override `EPICS_CA_ADDR_LIST`,
 so they never touch the real house.

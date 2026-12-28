@@ -67,7 +67,8 @@ def test_describe_never_calls_unconfirmed_a_success():
         assert not describe({"verdict": v, "pv": "P", "value": 1, "error": "x"}).startswith("✅")
 
 
-FRONTENDS = ["web/pvdash/pv_web.py", "bots/hestia_bot.py", "mcp/hestia_mcp.py", "scenes/scheduler.py"]
+FRONTENDS = ["web/pvdash/pv_web.py", "bots/hestia_bot.py", "mcp/hestia_mcp.py", "scenes/scheduler.py",
+             "bots/print_cards.py"]
 
 
 @pytest.mark.parametrize("path", FRONTENDS)

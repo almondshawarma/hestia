@@ -87,6 +87,10 @@ class Person:
 
 
 UNKNOWN = Person("unknown")
+# Front-ends that are a program, not a way for people to come in: they act as themselves and are
+# logged by their own name. The alarm bot may take pictures of shared areas (for "print finished")
+# and nothing else: Gateway.write and run_scene refuse it.
+SERVICES = {"alarms": Person("alarms")}
 
 
 def visible(person: Person, pv: str) -> bool:
@@ -104,6 +108,12 @@ def verdict(person: Person, pv: str) -> tuple[bool, str]:
     if not visible(person, pv):
         return False, f"{area_of(pv)} is not one of your areas"
     return True, ""
+
+
+def may_print(person: Person) -> bool:
+    """Who may prepare, submit and approve a print: a resident, meaning someone in the policy with a
+    room (Aman, 2026-12-06; docs/design/printer-jobs.md)."""
+    return bool(person.rooms)
 
 
 _STRING_SIGS = {"APP:VAL", "SRC:VAL", "KEY:VAL", "MSG", "MODE:VAL"}
@@ -177,6 +187,8 @@ class People:
         `tailscale serve` reported for the request. When it's given, the token must belong to the
         person with that login, so a leaked token is useless from anyone else's login, and a
         person with no `tailscale:` in the policy can't use the MCP remotely at all."""
+        if frontend in SERVICES:
+            return SERVICES[frontend]
         claim = (claim or "").strip()
         if not claim:
             return UNKNOWN
@@ -185,6 +197,10 @@ class People:
         if frontend == "mcp" and via is not None and self._by["web"].get(via.strip()) is not person:
             return UNKNOWN
         return person
+
+    def discord_of(self, name: str) -> str | None:
+        """Someone's Discord id, so the bot can ping them."""
+        return next((ident for ident, p in self._by["bot"].items() if p.name == name), None)
 
     @classmethod
     def load(cls, path: str | Path) -> "People":

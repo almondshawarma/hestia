@@ -17,6 +17,19 @@ bot also polls the gateway's `/health`. Not `operational` for 60 s
 into `not`. An unreachable gateway counts as `not`. When it's back, a recovery note always posts.
 It can't report the server itself going down, because it runs there too.
 
+## Saying when a print ends
+
+With `HESTIA_PRINT_JOBS` set (the compose file sets `HES:LR:PRINT1`), the bot posts once when a job
+ends: its name, progress, layer, how long it took, and a picture of the bed (`print_jobs.py`). The
+printer never reports "complete", so the end is running → not running, held for 10 s.
+
+What it calls the ending is `how_it_ended()`: until that rule is written, every job is "Print ended".
+
+The picture comes from the write gateway, so it's logged like everyone's. Put the same random
+`HESTIA_GW_SECRET_ALARMS` in `deploy/.env` for both; without it the message goes out as text and says
+so. The bot also needs **Attach Files** in the channel; if Discord refuses the picture, the text is
+sent without it.
+
 ## Go live
 1. In Discord: Server Settings → Integrations → Webhooks → New Webhook, copy the URL.
 2. `cp alarms.example.yaml alarms.yaml` and tune the rules.
@@ -30,7 +43,7 @@ It can't report the server itself going down, because it runs there too.
    `HESTIA_DISCORD_WEBHOOK`, add `alarms` to `.gitignore`):
    ```yaml
    hestia-alarms:
-     build: ../alarms
+     build: {context: .., dockerfile: alarms/Dockerfile}
      image: hestia/alarms:latest
      restart: unless-stopped
      network_mode: host

@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -88,11 +90,87 @@ def test_the_sim_walks_every_phase_in_order_then_idles():
         if not seen or seen[-1] != word:
             seen.append(word)
         t += 0.5
-    assert seen == ["heating", "homing", "leveling", "printing", "complete", "idle"]
+    assert seen == ["heating", "homing", "leveling", "state:2/1066", "printing", "idle"]
+    assert seen == [ph[0] for ph in p.SIM_PHASES] + ["idle"]
 
 
 def test_the_sim_goes_through_the_real_mapping():
     g = pushed(p.sim_status(60.0))                      # mid-print
     assert g.stat.value == "printing" and g.job.value == p.SIM_JOB and len(p.SIM_JOB) > 40
-    idle = pushed(p.sim_status(1e6))
-    assert idle.stat.value == "idle" and idle.job.value == "" and idle.prog.value == 0.0
+    assert g.fil.value == 1
+    idle = pushed(p.sim_status(1e6))                    # finished, as the real one leaves it
+    assert idle.stat.value == "idle" and idle.job.value == "" and idle.taskid.value == ""
+    assert idle.prog.value == 100.0 and idle.fil.value == 0
+    fresh = pushed(p.sim_status(p.SIM_NEVER))           # --sim-idle: no job yet
+    assert fresh.stat.value == "idle" and fresh.prog.value == 0.0 and fresh.noz_rbv.value > 0
+
+
+# --- START: only an approved job, only when idle, and never on a real printer -----------------------
+JOB, GCODE = "abcd1234", b"; sim G-code"
+
+
+def approved(spool, expires=None, sha=None):
+    p.print_spool.gcode_path(spool, JOB).write_bytes(GCODE)
+    p.print_spool.approve(spool, JOB, filename="hestia-abcd1234-cube.gcode", approved_by="olive",
+                          gcode_sha256=sha or p.print_spool.sha256(GCODE),
+                          expires=time.time() + 60 if expires is None else expires)
+
+
+def start(spool, job=JOB, elapsed=p.SIM_NEVER, starter=True, times=1):
+    """Write START:VAL `times` times on a printer in the given sim state -> (group, what was sent)."""
+    sent = []
+
+    async def send(filename, gcode):
+        sent.append((filename, gcode))
+
+    async def go():
+        _pvdb, g = p.build()
+        g._spool = spool
+        g._starter = send if starter else None
+        await p._push_status(g, p.sim_status(elapsed))
+        for _ in range(times):
+            await g.start.write(job)
+        return g
+    return asyncio.run(go()), sent
+
+
+def test_an_approved_job_is_sent_once(tmp_path):
+    approved(tmp_path)
+    g, sent = start(tmp_path, times=2)
+    assert sent == [("hestia-abcd1234-cube.gcode", GCODE)]
+    assert g.start_rbv.value == JOB and g.start_msg.value == "no approval for this job"
+
+
+def test_a_stray_caput_does_nothing(tmp_path):
+    p.print_spool.gcode_path(tmp_path, JOB).write_bytes(GCODE)      # sliced, but nobody approved it
+    g, sent = start(tmp_path)
+    assert sent == [] and g.start_rbv.value == "" and g.start_msg.value == "no approval for this job"
+
+
+@pytest.mark.parametrize("bad,why", [
+    ({"expires": 1.0}, "approval expired"), ({"sha": "0" * 64}, "G-code isn't what was approved")])
+def test_an_approval_is_for_that_gcode_and_for_a_minute(tmp_path, bad, why):
+    approved(tmp_path, **bad)
+    g, sent = start(tmp_path)
+    assert sent == [] and g.start_msg.value == why
+
+
+@pytest.mark.parametrize("job", ["../abcd1234", "", "ABCD1234", "a" * 21])
+def test_only_a_job_id_reaches_the_file_system(tmp_path, job):
+    g, sent = start(tmp_path, job=job)
+    assert sent == [] and g.start_msg.value == "not a job id"
+
+
+def test_never_over_a_running_job_and_the_approval_survives(tmp_path):
+    approved(tmp_path)
+    g, sent = start(tmp_path, elapsed=60.0)
+    assert sent == [] and g.start_msg.value == "printer busy"
+    assert (tmp_path / f"{JOB}.approved.json").exists()
+
+
+def test_the_real_printer_has_no_start_path(tmp_path):
+    """Until the design passes its gate: only sim_loop may set _starter."""
+    approved(tmp_path)
+    g, sent = start(tmp_path, starter=False)
+    assert sent == [] and g.start_msg.value == "start isn't built for this printer"
+    assert "_starter" not in inspect.getsource(p.cc2_loop)
