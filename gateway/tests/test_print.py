@@ -264,6 +264,7 @@ def test_no_camera_no_start_but_they_can_tap_again(desk, cam):
 # --- check 4: only G-code the house made ------------------------------------------------------------------
 @pytest.mark.parametrize("change,why", [
     ({"kind": "gcode"}, "not 'gcode'"),
+    ({"kind": "3mf"}, "not '3mf'"),
     ({"kind": "stl"}, "isn't a stl"),
     ({"preset": "ludicrous"}, "no such preset"), ({"preset": ["pla-0.20"]}, "no such preset"),
     ({"model": ""}, "empty"), ({"model": "not base64!"}, "base64"),
