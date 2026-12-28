@@ -8,6 +8,7 @@ hardware, waits for the readback, and records every attempt against the person w
       bot  (Discord user id)          │ pacing: one FIFO lane per hardware class (pacing.py)
       mcp  (the person's own token)   │ log:    SQLite, every attempt (changelog.py)
       sched (a policy person's name)  │ scenes: scenes/scenes.yaml (scenes.py)
+      alarms (itself; pictures only)  │
 
 The approved design (tier 2) is docs/design/write-gateway.md; R-numbers below refer to its
 requirements.
@@ -25,6 +26,9 @@ who the user is in `X-Hestia-User`: a tailscale login, a Discord id, or the pers
     GET  /scenes            scenes the person can see (docs/design/devices-and-scenes.md)
     POST /scene {name}      run one: every step an ordinary write as this person
                             -> verdict ok | partial | failed | refused, with each step's answer
+    POST /print/prepare | submit | approve | reject, GET /print/jobs | cards | picture
+                            print jobs, SIM ONLY (prints.py, printer-jobs.md); 404 unless
+                            HESTIA_PRINT_SIM=1
     GET  /health            operational | partly | not, with reasons                   (R16)
 
     HESTIA_GW_SECRET_WEB=... HESTIA_GW_SECRET_BOT=... HESTIA_GW_SECRET_MCP=... \
@@ -52,11 +56,12 @@ sys.path.insert(0, str(REPO / "ioc"))
 
 from caproto import ChannelType  # noqa: E402
 
-from access import (LIGHT_DEV, UNKNOWN, People, Person, PolicyError, coerce,  # noqa: E402
+from access import (LIGHT_DEV, SERVICES, UNKNOWN, People, Person, PolicyError, coerce,  # noqa: E402
                     parts, verdict, visible, writable_kind)
 from changelog import Changelog  # noqa: E402
 from pacing import Lane, RateLimiter  # noqa: E402
 import scenes  # noqa: E402
+import prints  # noqa: E402
 import cameras  # noqa: E402
 import screens  # noqa: E402
 
@@ -196,6 +201,7 @@ class Gateway:
         self.cameras = dict(cameras_cfg or {})      # "HES:LR:PRINT1" -> the device's MJPEG URL
         self.shot_limiter = RateLimiter(shot_limit, 60.0)   # apart from writes: a look isn't an actuation
         self.scenes = scenes.SceneBook(scenes_path, self.catalog)
+        self.prints: prints.PrintDesk | None = None         # print jobs; sim only for now
 
     # --- policy (re-read whenever the file changes; invalid -> every write refused, R10) ---
     def people(self) -> People | None:
@@ -330,6 +336,8 @@ class Gateway:
 
         if people is None:
             return refuse(f"control unavailable: policy invalid ({self.policy_error})", 503)
+        if frontend in SERVICES:
+            return refuse(f"{frontend} may only take pictures")
         if not isinstance(pv, str) or pv not in self.catalog:
             return refuse("unknown PV", 404)
         allowed, why = verdict(person, pv)
@@ -405,6 +413,8 @@ class Gateway:
             return code, {"ok": False, "verdict": "refused", "scene": name, "error": reason,
                           "steps": []}
 
+        if frontend in SERVICES:
+            return refuse(f"{frontend} may only take pictures")
         if error:
             return refuse(f"scenes unavailable: {error}", 503)
         scene = book.get(name) if isinstance(name, str) else None
@@ -507,6 +517,7 @@ class Gateway:
 
 # --- HTTP --------------------------------------------------------------------------------------
 MAX_BODY = 4096
+MAX_MODEL_BODY = prints.MAX_MODEL * 4 // 3 + 4096      # /print/prepare carries a model, in base64
 VIA = "X-Hestia-Tailscale"     # the remote MCP's second factor: the login `serve` reported (M1)
 
 
@@ -549,6 +560,11 @@ def make_handler(gw: Gateway):
                                    "rooms": sorted(person.rooms), "known": person is not UNKNOWN})
             if url.path == "/scenes":
                 return self._json(gw.scene_list(person))
+            if url.path.startswith("/print/") and gw.prints:
+                code, body = prints.handle_get(gw.prints, fe, person, url.path[7:], q)
+                if isinstance(body, bytes):
+                    return self._image(body, {"Content-Type": "image/jpeg"})
+                return self._json(body, code)
             if url.path == "/log":
                 try:
                     limit = max(1, min(1000, int(q.get("limit", ["100"])[0])))
@@ -568,11 +584,16 @@ def make_handler(gw: Gateway):
 
         def do_POST(self):
             path = urlparse(self.path).path
-            if path not in ("/write", "/screenshot", "/snapshot", "/scene"):
+            printing = gw.prints is not None and path in [f"/print/{p}" for p in prints.POSTS]
+            if not printing and path not in ("/write", "/screenshot", "/snapshot", "/scene"):
+                # read what they sent first: closing on unread data resets the connection, and the
+                # caller sees "gateway down" instead of this answer
+                length = self.headers.get("Content-Length", "0")
+                self.rfile.read(min(int(length) if length.isdigit() else 0, MAX_BODY))
                 return self._json({"ok": False, "error": "not found"}, 404)
             try:
                 n = int(self.headers.get("Content-Length", "0"))
-                if n > MAX_BODY:
+                if n > (MAX_MODEL_BODY if path == "/print/prepare" else MAX_BODY):
                     return self._json({"ok": False, "error": "request too large"}, 413)
                 req = json.loads(self.rfile.read(n) or b"{}")
                 if not isinstance(req, dict):
@@ -605,6 +626,18 @@ def make_handler(gw: Gateway):
                 except Exception as exc:  # noqa: BLE001
                     code, body = 500, {"ok": False, "verdict": "error", "error": repr(exc)}
                 print(f"[gateway] {fe} {gw.person(fe, user, via).name}: scene {req.get('name')!r}: "
+                      f"{body.get('verdict')} {body.get('error') or ''}", flush=True)
+                return self._json(body, code)
+            if printing:
+                if fe is None:
+                    return self._json({"ok": False, "verdict": "refused",
+                                       "error": "bad front-end credential"}, 401)
+                user, via = self.headers.get("X-Hestia-User"), self.headers.get(VIA)
+                try:
+                    code, body = getattr(gw.prints, path[7:])(fe, user, req, via=via)
+                except Exception as exc:  # noqa: BLE001
+                    code, body = 500, {"ok": False, "verdict": "error", "error": repr(exc)}
+                print(f"[gateway] {fe} {gw.person(fe, user, via).name}: {path[1:]} {body.get('job')}: "
                       f"{body.get('verdict')} {body.get('error') or ''}", flush=True)
                 return self._json(body, code)
             pv, value = req.get("pv"), req.get("value")
@@ -654,7 +687,7 @@ def pv_names() -> list[str]:
 
 def main() -> None:
     env = os.environ.get
-    secrets = {fe: env(f"HESTIA_GW_SECRET_{fe.upper()}", "") for fe in ("web", "bot", "mcp", "sched")}
+    secrets = {fe: env(f"HESTIA_GW_SECRET_{fe.upper()}", "") for fe in ("web", "bot", "mcp", "sched", "alarms")}
     db_path = Path(env("HESTIA_GW_DB", str(HERE / "gateway.db")))
     gw = Gateway(
         policy_path=env("HESTIA_POLICY", str(REPO / "bots" / "policy.yaml")),
@@ -675,12 +708,14 @@ def main() -> None:
         # scenes and schedules: private (schedules show routines), gitignored; see scenes.example.yaml
         scenes_path=env("HESTIA_SCENES", str(REPO / "scenes" / "scenes.yaml")),
     ).start()
+    gw.prints = prints.from_env(gw, env)
     bind, port = env("HESTIA_GW_BIND", "127.0.0.1"), int(env("HESTIA_GW_PORT", "8098"))
     missing = [fe for fe, s in secrets.items() if not s]
     print(f"[gateway] {len(gw.names)} PVs; serving {bind}:{port}; front-ends "
           f"{sorted(gw.secrets.values()) or 'NONE'}"
           f"{f' (no secret for {missing}: they get 401)' if missing else ''}; "
           f"screens {sorted(gw.screens) or 'none'}; cameras {sorted(gw.cameras) or 'none'}; "
+          f"{'PRINT JOBS ON (SIM); ' if gw.prints else ''}"
           f"EPICS_CA_ADDR_LIST={env('EPICS_CA_ADDR_LIST', '(default)')}", flush=True)
     serve(gw, bind, port).serve_forever()
 

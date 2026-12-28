@@ -146,6 +146,7 @@ HES:LR:PRINT1:PROG      3D-print job progress % (printer is in the living room) 
 HES:LR:PRINT1:STAT      idle | heating | leveling | printing | paused | complete | …  (read)
 HES:LR:PRINT1:NOZ:VAL   nozzle setpoint / :RBV measured / :TGT active target  (write/read/read)
 HES:LR:PRINT1:CMD:VAL   job control: pause | resume | stop         (write)
+HES:LR:PRINT1:START:VAL approved job id to print / :RBV last one sent / :MSG why not  (gateway only; sim for now)
 HES:BA:LEAK1:ALM        bathroom leak alarm
 HES:EXT:RAD1:CPM        balcony background radiation
 HES:SYS:PWR:W           whole-apartment power draw

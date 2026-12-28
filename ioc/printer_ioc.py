@@ -16,11 +16,15 @@ Config (env; keep the access code OUT of git — public repo):
     HESTIA_PRINTER_CONTROL      "1" to allow writes (pause/stop/setpoints); default read-only
     HESTIA_PRINTER_AREA         PV area code (default LR — the printer lives in the living room;
                                 see docs/NAMING.md)
+    HESTIA_PRINT_SPOOL          the gateway's folder of approved jobs (print_spool.py). SIM ONLY for
+                                now: starting the real printer isn't built, and won't be until
+                                docs/design/printer-jobs.md passes its review gate
 
 Usage
 -----
     python printer_ioc.py --list-pvs
     python printer_ioc.py --sim                              # synthetic job, no printer/creds
+    python printer_ioc.py --sim --sim-idle --sim-speed 20    # wait for a START, and hurry
     HESTIA_PRINTER_ACCESS_CODE=Ab3dEf python printer_ioc.py --cc2 192.168.8.223
 """
 from __future__ import annotations
@@ -30,10 +34,13 @@ import asyncio
 import json
 import os
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 from caproto import ChannelType
 from caproto.server import PVGroup, pvproperty, run
+
+import print_spool
 
 # --- configuration -----------------------------------------------------------
 PREFIX = "HES"
@@ -99,9 +106,23 @@ class Printer(PVGroup):
     spd     = pvproperty(value="", name="SPD:VAL", dtype=ChannelType.STRING,
                          doc="print speed mode: silent | balanced | sport | ludicrous")
 
+    # Starting a job the gateway sliced and a resident approved (docs/design/printer-jobs.md, P7).
+    start = pvproperty(value="", name="START:VAL", dtype=ChannelType.STRING,
+                       doc="start an approved job by its id; nothing happens without its approval "
+                           "record in the spool, which only the gateway writes")
+    start_rbv = pvproperty(value="", name="START:RBV", dtype=ChannelType.STRING, read_only=True,
+                           doc="the last job this IOC sent to the printer (sent, not yet printing: "
+                               "JOB, TASKID and STAT say that)")
+    start_msg = pvproperty(value="", name="START:MSG", dtype=ChannelType.STRING, read_only=True,
+                           doc="why the last START:VAL was refused; empty if it was sent")
+
     # set by the source loop: the live pycentauri printer + whether writes are allowed
     _printer = None
     _control = False
+    # START: the folder, and what sends a job to the printer. Only the sim sets _starter, so START
+    # can't reach a real printer whatever the env, the gateway or a stray caput says.
+    _spool: Path | None = None
+    _starter = None
 
     async def _require_control(self, what: str):
         """Return the connected printer if writes are allowed, else log why and return None."""
@@ -156,6 +177,29 @@ class Printer(PVGroup):
                 await p.set_print_speed(str(value).strip().lower()); print(f"[printer] speed -> {value}", flush=True)
             except Exception as exc:  # noqa: BLE001
                 print(f"[printer] set speed failed: {exc!r}", flush=True)
+        return value
+
+    @start.putter
+    async def start(self, instance, value):
+        job = str(value).strip()
+        try:
+            if self._starter is None:
+                raise print_spool.NotApproved("start isn't built for this printer")
+            if self._spool is None:
+                raise print_spool.NotApproved("no spool configured")
+            # last check, at the lowest layer: never over a job, whoever started it (P3)
+            if self.stat.value != "idle" or self.job.value:
+                raise print_spool.NotApproved("printer busy")
+            filename, gcode = print_spool.claim(self._spool, job, time.time())
+            await self._starter(filename, gcode)
+        except Exception as exc:  # noqa: BLE001 (a refusal or a failed upload: say so, don't raise)
+            why = str(exc) if isinstance(exc, print_spool.NotApproved) else f"start failed: {exc!r}"
+            print(f"[printer] START {job!r} refused: {why}", flush=True)
+            await self.start_msg.write(why[:39])
+            return value
+        print(f"[printer] START {job}: sent {filename}", flush=True)
+        await self.start_msg.write("")
+        await self.start_rbv.write(job)
         return value
 
 
@@ -271,17 +315,26 @@ async def cc2_loop(group: Printer, host: str, access_code: str, control: bool) -
 
 
 # The sim's job: (phase, seconds, machine_status, sub_status), walked in order. The codes are the
-# ones state_word() maps, so the sim runs the real driver's mapping (_push_status), not its own.
+# printer's own, so the sim runs the real driver's mapping (_push_status), not its own. It behaves as
+# the real one was measured to (printer-jobs.md §8 Q4): 1066, which has no word yet, just before the
+# first layer; no "complete" at the end, but straight to idle with PROG at 100 and the name cleared;
+# and FIL 0 except while printing, dropping ~3 s before the end.
 SIM_JOB = "benchy_sim_ECC2_0.4_PLA+_0.20mm_Standard_with_a_name_longer_than_forty_chars.gcode"
 SIM_LAYERS, SIM_LAYER_S = 200, 1.5
 SIM_PHASES = (("heating", 8, 2, 1405), ("homing", 4, 2, 2801), ("leveling", 6, 2, 2901),
-              ("printing", SIM_LAYERS * SIM_LAYER_S, 2, 2075), ("complete", 20, 2, 2077))
+              ("state:2/1066", 4, 2, 1066), ("printing", SIM_LAYERS * SIM_LAYER_S, 2, 2075))
+SIM_NEVER = float("-inf")       # `elapsed` for a printer that hasn't run a job
 
 
-def sim_status(elapsed: float):
+def sim_status(elapsed: float, job: str = SIM_JOB, task: str = "sim-0001"):
     """A pycentauri-shaped Status for the sim job `elapsed` seconds after it started."""
-    t, machine, sub, layer, printed = elapsed, 1, 0, 0, 0.0
-    for _phase, dur, m, s in SIM_PHASES:
+    if elapsed == SIM_NEVER:
+        t, machine, sub, printed = 0.0, 1, 0, 0.0
+        phases = ()
+    else:
+        t, machine, sub, printed = elapsed, 1, 0, 0.0
+        phases = SIM_PHASES
+    for _phase, dur, m, s in phases:
         if t < dur:
             machine, sub = m, s
             if s == 2075:
@@ -291,8 +344,8 @@ def sim_status(elapsed: float):
         if s == 2075:
             printed = dur
     running = machine == 2
-    layer = min(SIM_LAYERS, int(printed / SIM_LAYER_S)) if running else 0
-    remaining = (SIM_LAYERS - layer) * SIM_LAYER_S if running else 0
+    layer = min(SIM_LAYERS, int(printed / SIM_LAYER_S))
+    remaining = SIM_LAYERS * SIM_LAYER_S - printed if running else 0
     return SimpleNamespace(
         temp_nozzle=round(min(210.0, 25 + elapsed * 25) if running else 26.0, 1),
         temp_nozzle_target=210.0 if running else 0.0,
@@ -301,25 +354,38 @@ def sim_status(elapsed: float):
         temp_chamber=round(30 + 5 * layer / SIM_LAYERS, 1),
         progress=round(100.0 * layer / SIM_LAYERS, 1),
         print_info=SimpleNamespace(current_layer=layer, total_layer=SIM_LAYERS if running else 0),
-        filename=SIM_JOB if running else "",
-        raw={"PrintInfo": {"TaskId": "sim-0001" if running else ""},
+        filename=job if running else "",
+        raw={"PrintInfo": {"TaskId": task if running else ""},
              "CurrentFanSpeed": {"ModelFan": 230 if sub == 2075 else 0},
              "LightStatus": {"SecondLight": 1},
              "_cc2": {"machine_status": machine, "sub_status": sub, "speed_mode": 1,
-                      "filament_detected": 1, "exception_status": [],
+                      "filament_detected": int(sub == 2075 and remaining > 3),
+                      "exception_status": [],
                       "remaining_time_sec": int(remaining)}},
     )
 
 
-async def sim_loop(group: Printer) -> None:
-    """One synthetic job through every phase, then idle, so the PVs/GUI/historian run with no printer."""
-    total = sum(p[1] for p in SIM_PHASES)
-    print(f"[printer] SIM mode: one fake {SIM_LAYERS}-layer job (~{total:.0f} s), then idle "
-          f"(no pycentauri needed).", flush=True)
-    t0 = time.monotonic()
+async def sim_loop(group: Printer, idle: bool = False, speed: float = 1.0) -> None:
+    """One synthetic job through every phase, then idle, so the PVs/GUI/historian run with no printer.
+    `idle` skips that first job. START:VAL prints an approved job from the spool the same way."""
+    total = sum(p[1] for p in SIM_PHASES) / speed
+    print(f"[printer] SIM mode: {'idle' if idle else f'one fake {SIM_LAYERS}-layer job'} "
+          f"(a job takes ~{total:.0f} s; no pycentauri needed).", flush=True)
+    now = {"t0": None if idle else time.monotonic(), "job": SIM_JOB, "n": 1}
+
+    async def push():
+        t0 = now["t0"]
+        elapsed = SIM_NEVER if t0 is None else (time.monotonic() - t0) * speed
+        await _push_status(group, sim_status(elapsed, now["job"], f"sim-{now['n']:04d}"))
+
+    async def starter(filename: str, _gcode: bytes):
+        now.update(t0=time.monotonic(), job=filename, n=now["n"] + 1)
+        await push()                    # so a second START right behind this one finds it busy
+
+    group._starter = starter
     while True:
-        await _push_status(group, sim_status(time.monotonic() - t0))
-        await asyncio.sleep(2)
+        await push()
+        await asyncio.sleep(max(0.2, POLL_S / speed))
 
 
 def _startup_hook(coro, *args):
@@ -328,8 +394,11 @@ def _startup_hook(coro, *args):
     return hook
 
 
-def main(sim: bool = False, cc2_host: str | None = None) -> None:
+def main(sim: bool = False, cc2_host: str | None = None, sim_idle: bool = False,
+         sim_speed: float = 1.0) -> None:
     pvdb, group = build()
+    spool = os.environ.get("HESTIA_PRINT_SPOOL", "")
+    group._spool = Path(spool) if spool else None
     interfaces = os.environ.get("EPICS_CAS_INTF_ADDR_LIST", "").split() or ["127.0.0.1"]
     if cc2_host:
         code = os.environ.get("HESTIA_PRINTER_ACCESS_CODE", "")
@@ -339,7 +408,7 @@ def main(sim: bool = False, cc2_host: str | None = None) -> None:
         source, hook = f"CC2 {cc2_host} ({'control' if control else 'read-only'})", \
             _startup_hook(cc2_loop, group, cc2_host, code, control)
     elif sim:
-        source, hook = "SIM (synthetic)", _startup_hook(sim_loop, group)
+        source, hook = "SIM (synthetic)", _startup_hook(sim_loop, group, sim_idle, sim_speed)
     else:
         source, hook = "SIM (default; pass --cc2 <ip> for the real printer)", _startup_hook(sim_loop, group)
     print(f"[printer] serving {len(pvdb)} PVs at {PREFIX}:{AREA}:PRINT{INDEX}:*; "
@@ -351,6 +420,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--list-pvs", action="store_true", help="print PV names and exit")
     ap.add_argument("--sim", action="store_true", help="serve a synthetic print job (no printer)")
+    ap.add_argument("--sim-idle", action="store_true",
+                    help="sim: start with no job running (it waits for a START)")
+    ap.add_argument("--sim-speed", type=float, default=1.0, metavar="X", help="sim: run X times faster")
     ap.add_argument("--cc2", metavar="HOST", nargs="?", const=DEFAULT_HOST,
                     help=f"talk to a real Centauri Carbon 2 (default {DEFAULT_HOST}; needs "
                          f"HESTIA_PRINTER_ACCESS_CODE)")
@@ -359,6 +431,6 @@ if __name__ == "__main__":
         print("\n".join(pv_table()))
     else:
         try:
-            main(sim=args.sim, cc2_host=args.cc2)
+            main(sim=args.sim, cc2_host=args.cc2, sim_idle=args.sim_idle, sim_speed=args.sim_speed)
         except KeyboardInterrupt:
             pass

@@ -26,6 +26,7 @@ from discord import app_commands
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gateway_client import GatewayClient, GatewayDown, describe, describe_scene  # noqa: E402
 from policy import Policy  # noqa: E402
+from print_cards import PrintButton, post_cards  # noqa: E402
 
 TOKEN = os.environ.get("HESTIA_DISCORD_TOKEN", "")
 GUILD_ID = os.environ.get("HESTIA_GUILD_ID")  # optional: instant slash-command sync to one guild
@@ -124,11 +125,20 @@ intents = discord.Intents.default()
 # needed to read @mention free text. Set HESTIA_BOT_MESSAGE_CONTENT=0 to run slash-only without it.
 intents.message_content = os.environ.get("HESTIA_BOT_MESSAGE_CONTENT", "1") == "1"
 client = discord.Client(intents=intents)
+client.add_dynamic_items(PrintButton)        # so the buttons still work after a restart
 tree = app_commands.CommandTree(client)
+
+
+# Where to post print jobs that need a resident's OK (print_cards.py). Unset = off.
+PRINT_CHANNEL = os.environ.get("HESTIA_PRINT_CARDS_CHANNEL_ID", "")
+_card_task: asyncio.Task | None = None       # on_ready can fire again after a reconnect
 
 
 @client.event
 async def on_ready():
+    global _card_task
+    if PRINT_CHANNEL and _card_task is None:
+        _card_task = asyncio.create_task(post_cards(client, GW, int(PRINT_CHANNEL)))
     if GUILD_ID:
         await tree.sync(guild=discord.Object(id=int(GUILD_ID)))
     else:

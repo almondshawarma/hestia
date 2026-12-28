@@ -13,7 +13,8 @@ plan.
 
 Deployed as the compose service `hestia-alarms`, posting to #alerts with the bot token (see
 README.md). With HESTIA_GATEWAY_HEALTH_URL set it also watches the write gateway (GatewayWatch,
-design R17). Reads only — an alarm bot never writes PVs.
+design R17). With HESTIA_PRINT_JOBS set it posts when a print ends, with a picture taken through the
+gateway (print_jobs.py). Reads only — an alarm bot never writes PVs.
 """
 from __future__ import annotations
 
@@ -22,10 +23,18 @@ import json
 import operator
 import os
 import re
+import sys
 import threading
 import time
 import urllib.request
+import uuid
 from dataclasses import dataclass
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(_HERE), str(_HERE.parent / "bots")]   # the image has gateway_client.py beside us
+from gateway_client import GatewayClient, GatewayDown  # noqa: E402
+from print_jobs import JobWatch, describe  # noqa: E402
 
 _OPS = {"==": operator.eq, "!=": operator.ne, ">": operator.gt,
         "<": operator.lt, ">=": operator.ge, "<=": operator.le}
@@ -81,6 +90,16 @@ def as_text(value) -> str:
     return value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
 
 
+def pv_value(data):
+    """A read's data as a number or text. A long string (JOB) is a CHAR waveform: an array of bytes,
+    zero-terminated, and empty when there's no job."""
+    if len(data) == 1 and not isinstance(data[0], bytes):
+        return float(data[0])
+    if len(data) and isinstance(data[0], bytes):
+        return as_text(data[0])
+    return bytes(bytearray(data)).split(b"\x00", 1)[0].decode("utf-8", "replace")
+
+
 def check(rule: Rule, read, now: float):
     """Evaluate one rule; `read(pv)` returns a PV's first element. Returns (edge, value)."""
     value = float(read(rule.pv))
@@ -88,27 +107,57 @@ def check(rule: Rule, read, now: float):
     return rule.evaluate(value, now, quiet), value
 
 
+COLORS = {"info": 0x4A7FA5, "warning": 0xE88C2A, "critical": 0x6B1E2A}
+
+
+def message_body(title: str, message: str, severity: str, image: bytes | None) -> tuple[bytes, str]:
+    """(body, Content-Type) of a Discord create-message or webhook call. With a picture it's
+    multipart: the JSON as `payload_json`, the JPEG as `files[0]`, shown inside the embed."""
+    embed: dict = {"title": title, "description": message,
+                   "color": COLORS.get(severity, COLORS["warning"])}
+    if not image:
+        return json.dumps({"embeds": [embed]}).encode(), "application/json"
+    embed["image"] = {"url": "attachment://picture.jpg"}
+    payload = {"embeds": [embed], "attachments": [{"id": 0, "filename": "picture.jpg"}]}
+    edge = uuid.uuid4().hex
+    return b"".join([
+        f'--{edge}\r\nContent-Disposition: form-data; name="payload_json"\r\n'
+        f"Content-Type: application/json\r\n\r\n{json.dumps(payload)}\r\n".encode(),
+        f'--{edge}\r\nContent-Disposition: form-data; name="files[0]"; filename="picture.jpg"\r\n'
+        f"Content-Type: image/jpeg\r\n\r\n".encode(), image, f"\r\n--{edge}--\r\n".encode(),
+    ]), f"multipart/form-data; boundary={edge}"
+
+
+def post(url: str, headers: dict, title: str, message: str, severity: str,
+         image: bytes | None = None) -> None:
+    """Send it; print the outcome, never raise. If a post with a picture fails (the bot may lack
+    Attach Files in that channel), the text goes out without it: the words matter more."""
+    line = f"[{severity.upper()}] {title} — {message}"
+    for img in ([image, None] if image else [None]):
+        body, ctype = message_body(title, message, severity, img)
+        req = urllib.request.Request(url, data=body, headers={**headers, "Content-Type": ctype})
+        try:
+            urllib.request.urlopen(req, timeout=10).close()
+            print(f"[alarms] notified{' (with picture)' if img else ''}: {line}", flush=True)
+            return
+        except Exception as exc:  # noqa: BLE001
+            print(f"[alarms] Discord post{' with picture' if img else ''} failed ({exc!r}): {line}",
+                  flush=True)
+
+
 class DiscordNotifier:
     """Posts to a Discord webhook (stdlib only). Swap this class to change backends."""
-    COLORS = {"info": 0x4A7FA5, "warning": 0xE88C2A, "critical": 0x6B1E2A}
 
     def __init__(self, webhook_url: str, dry_run: bool = False):
         self.url, self.dry_run = webhook_url, dry_run
 
-    def send(self, title: str, message: str, severity: str = "warning"):
-        line = f"[{severity.upper()}] {title} — {message}"
+    def send(self, title: str, message: str, severity: str = "warning", image: bytes | None = None):
         if self.dry_run or not self.url:
-            print(f"[alarms] (would notify) {line}", flush=True)
+            print(f"[alarms] (would notify) [{severity.upper()}] {title} — {message}"
+                  f"{f' [picture, {len(image)} bytes]' if image else ''}", flush=True)
             return
-        payload = {"embeds": [{"title": title, "description": message,
-                               "color": self.COLORS.get(severity, self.COLORS["warning"])}]}
-        req = urllib.request.Request(self.url, data=json.dumps(payload).encode(),
-                                     headers={"Content-Type": "application/json"})
-        try:
-            urllib.request.urlopen(req, timeout=5)
-            print(f"[alarms] notified: {line}", flush=True)
-        except Exception as exc:  # noqa: BLE001
-            print(f"[alarms] Discord post failed ({exc!r}): {line}", flush=True)
+        # Discord asks every API client to name itself in User-Agent
+        post(self.url, {"User-Agent": "hestia-alarms/0.1"}, title, message, severity, image)
 
 
 class BotNotifier:
@@ -116,7 +165,6 @@ class BotNotifier:
     clash with the control bot's gateway connection). Resolves the target channel by name within a
     guild, or takes an explicit channel id."""
     API = "https://discord.com/api/v10"
-    COLORS = DiscordNotifier.COLORS
 
     def __init__(self, token: str, guild_id: str = "", channel: str = "alerts", channel_id: str = ""):
         self.token = token
@@ -146,18 +194,13 @@ class BotNotifier:
             print(f"[alarms] channel resolve failed ({exc!r})", flush=True)
         return ""
 
-    def send(self, title: str, message: str, severity: str = "warning"):
-        line = f"[{severity.upper()}] {title} — {message}"
+    def send(self, title: str, message: str, severity: str = "warning", image: bytes | None = None):
         if not self.channel_id:
-            print(f"[alarms] (no channel) {line}", flush=True)
+            print(f"[alarms] (no channel) [{severity.upper()}] {title} — {message}", flush=True)
             return
-        try:
-            self._api(f"/channels/{self.channel_id}/messages",
-                      {"embeds": [{"title": title, "description": message,
-                                   "color": self.COLORS.get(severity, self.COLORS["warning"])}]})
-            print(f"[alarms] notified: {line}", flush=True)
-        except Exception as exc:  # noqa: BLE001
-            print(f"[alarms] Discord post failed ({exc!r}): {line}", flush=True)
+        post(f"{self.API}/channels/{self.channel_id}/messages",
+             {"Authorization": f"Bot {self.token}", "User-Agent": "hestia-alarms/0.1"},
+             title, message, severity, image)
 
 
 def make_notifier(dry_run: bool):
@@ -220,6 +263,32 @@ class GatewayWatch:
         return None
 
 
+def take_picture(gw: GatewayClient, device: str) -> tuple[bytes | None, str]:
+    """(JPEG, "") or (None, why not). Through the gateway like everyone's pictures, so it's in the
+    changelog; the gateway lets this front-end take pictures of shared areas and nothing else."""
+    if not gw.secret:
+        return None, "HESTIA_GW_SECRET_ALARMS isn't set"
+    try:
+        img, meta = gw.snapshot(None, device)
+    except GatewayDown:
+        return None, "the gateway is down"
+    return img, "" if img else str(meta.get("error") or "no reason given")
+
+
+def tell_job_ends(watches: list[JobWatch], read, now: float, notifier, gw: GatewayClient) -> None:
+    """One poll of every printer: post each job that just ended, with a picture if there is one."""
+    for w in watches:
+        try:
+            end = w.step(read, now)
+        except Exception:  # noqa: BLE001 (unreadable PV: skip this poll, as the rules do)
+            continue
+        if end:
+            image, why = take_picture(gw, w.device)
+            title, message, severity = describe(end)
+            notifier.send(title, message if image else f"{message}\nNo picture: {why}.",
+                          severity, image)
+
+
 def load_rules(path: str) -> list[Rule]:
     import yaml
     cfg = yaml.safe_load(open(path)) or {}
@@ -268,6 +337,9 @@ def main() -> None:
     ap.add_argument("--gateway-for", type=float,
                     default=float(os.environ.get("HESTIA_GATEWAY_ALARM_AFTER_S", "60")),
                     help="seconds not operational before alarming (R17: alarm within 2 min)")
+    ap.add_argument("--print-jobs", default=os.environ.get("HESTIA_PRINT_JOBS", ""),
+                    help="printers whose jobs to report when they end, e.g. HES:LR:PRINT1 "
+                         "(comma-separated; empty = none)")
     args = ap.parse_args()
 
     rules = load_rules(args.config)
@@ -278,17 +350,24 @@ def main() -> None:
     from caproto.threading.client import Context
     ctx = Context()
     exit_if_search_dies(ctx)
-    names = sorted({r.pv for r in rules} | {r.unless_pv for r in rules if r.unless_pv})
+    jobs = [JobWatch(d.strip()) for d in args.print_jobs.split(",") if d.strip()]
+    gw = GatewayClient("alarms")
+    names = sorted({r.pv for r in rules} | {r.unless_pv for r in rules if r.unless_pv}
+                   | {pv for w in jobs for pv in w.pvs})
     pv_objs = dict(zip(names, ctx.get_pvs(*names)))
 
     def read(pv: str):
         return pv_objs[pv].read(timeout=1.0).data[0]
 
+    def read_value(pv: str):
+        return pv_value(pv_objs[pv].read(timeout=1.0).data)
+
     print(f"[alarms] watching {len(pv_objs)} PVs, {len(rules)} rules "
           f"({'DRY-RUN' if args.dry_run else 'Discord'})", flush=True)
     watch = GatewayWatch(args.gateway_health, for_s=args.gateway_for) if args.gateway_health else None
     notifier.send("Hestia alarms online", f"Watching {len(pv_objs)} PVs, {len(rules)} rules"
-                  f"{', and the write gateway' if watch else ''}.", "info")
+                  f"{', and the write gateway' if watch else ''}"
+                  f"{'; reporting finished prints' if jobs else ''}.", "info")
 
     while True:
         now = time.monotonic()
@@ -301,6 +380,7 @@ def main() -> None:
                 notifier.send(rule.name, f"{rule.message} ({rule.pv} = {value})", rule.severity)
             elif edge == "clear" and args.recover:
                 notifier.send(f"{rule.name} cleared", f"{rule.pv} = {value}", "info")
+        tell_job_ends(jobs, read_value, now, notifier, gw)
         if watch:
             note = watch.step(now)
             if note:

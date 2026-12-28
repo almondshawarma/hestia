@@ -23,7 +23,7 @@ pytest.importorskip("PIL")
 
 import cameras  # noqa: E402
 import gateway  # noqa: E402
-from conftest import CLAIMS, REPO, SECRETS, catalog, free_port, start_server  # noqa: E402
+from conftest import CLAIMS, REPO, Client, SECRETS, catalog, free_port, start_server  # noqa: E402
 from test_screenshot import KEY, FakeTV  # noqa: E402
 
 CAM = "HES:LR:PRINT1"
@@ -189,6 +189,20 @@ def test_nobody_unnamed_and_nothing_fetched(snap):
     code, _, body, _ = post(port, "unknown", {"device": CAM})
     assert code == 403 and "not in the policy" in json.loads(body)["error"]
     assert cam.hits == 0 and last_row(gw)["verdict"] == "refused"
+
+
+def test_the_alarm_bot_takes_shared_pictures_and_nothing_else(tmp_path, policy_file, cam):
+    """Its identity is itself, whoever it claims to be; "print finished" needs a picture, no more."""
+    gw, port = make(tmp_path, policy_file, {CAM: cam.url, "HES:RMB:PRINT1": cam.url})
+    bot = Client(port, "alarms", CLAIMS["olive"]["web"])               # claiming the owner changes nothing
+    assert post(port, None, {"device": CAM}, "alarms")[0] == 200
+    row = last_row(gw)
+    assert (row["person"], row["frontend"], row["verdict"]) == ("alarms", "alarms", "captured")
+    assert post(port, None, {"device": "HES:RMB:PRINT1"}, "alarms")[0] == 403
+    code, body = bot.write("HES:LR:SW:LIGHT:VAL", 1)
+    assert code == 403 and body["error"] == "alarms may only take pictures"
+    assert last_row(gw)["verdict"] == "refused"
+    assert bot._call("POST", "/scene", {"name": "movie"})[0] == 403
 
 
 def test_a_camera_in_someone_elses_room_is_not_yours(tmp_path, policy_file, cam):

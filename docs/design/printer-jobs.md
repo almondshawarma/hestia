@@ -12,6 +12,10 @@ in the policy with a room, RMA–RMD) may start a print; no limit on hours or jo
 residents agree to prints in the living room that nobody is standing next to. The need and the
 acceptance check below are **drafted by Claude, not yet reviewed by Aman**. Values marked
 **TBD (Qn)** come from the measurement session in §8.
+**Built 2026-12-27:** the print-ended message (P11, for every job; ready to deploy), and the approval
+path from `prepare` to a confirmed start **against the simulated printer only**. The review gate in §8
+still stands: the IOC has no code that starts the real printer, and the gateway answers 404 for
+`/print/*` unless it's told it has the sim (`HESTIA_PRINT_SIM=1`, which the compose file never sets).
 
 Built from what we measured on 2026-12-06 (read-only, during someone's print):
 - **Camera:** built in, inside the enclosure (sees the bed and the toolhead, not the room). MJPEG
@@ -97,7 +101,7 @@ Scripted against the sim printer unless marked otherwise.
 | ID | The system shall… | Rationale | Ver. | Source |
 |---|---|---|---|---|
 | P1 | start a print only on an approval given by a resident through a channel the model can't operate (§4), at most 30 min old, for that exact job (G-code hash) | the model must not be able to approve itself | T | A2 |
-| P2 | re-check at approval time: printer idle, no alarm, filament present, a fresh bed picture | the bed can change between the request and the tap | T | A2 |
+| P2 | re-check at approval time: printer idle, no alarm, a fresh bed picture; and drop a request if the printer was used after its picture. **Proposed change (2026-12-27, for Aman):** "filament present" is gone, because the printer unloads after every job and `FIL` reads 0 whenever it's idle (Q4), so the check would refuse every start. The person confirms the spool on the card; the runout alarm covers the print | the bed can change between the request and the tap | T | A2 |
 | P3 | refuse to start while any job is loaded or running | never interrupt or queue over someone's print | T | A3 |
 | P4 | act autonomously (pause) only on jobs it started; on others, notify only | someone else's print is theirs | T | A3 |
 | P5 | slice on the Obelisk from a model and a preset kept in the repo; never accept G-code | G-code is raw machine commands; trusted by construction | T, I | A4 |
@@ -174,15 +178,16 @@ A pause is the furthest Hestia goes on its own, and only on its own jobs.
 
 | Boundary | Change | Who may change it |
 |---|---|---|
-| Gateway | `POST /print/prepare {model, kind: scad\|stl\|3mf, preset, name}` → `{job, estimate, material, picture}` · `POST /print/submit {job, recommendation}` → sends the card · `POST /print/approve {job}` (bot front-end only, as the tapping person) · `GET /print/jobs` · `POST /snapshot {device}` (**built 2026-12-06, tests only, not deployed:** a TV's screen as PNG or a device's own camera as JPEG, one fresh frame per call, logged as `<device>:CAM`, the screenshot's rules and 30/min budget; `/screenshot` unchanged; `GET /pvs` lists the devices the person may photograph in `snapshots`; env `HESTIA_CAMERAS`). Model size cap **TBD**. Same identity, rate limit and changelog as `/write` | Aman, by PR |
-| `gateway/access.py` | new kind `print`: residents may prepare, submit and approve; pause allowed to any resident on any job; resume/stop to the job's starter (or any resident for jobs Hestia didn't start) **(to confirm)** | Aman, by PR |
-| IOC (`HES:LR:PRINT1:`) | **Built 2026-12-06 (sim-tested, not deployed):** `STAT` from the CC2's codes, a fixed word list (`printer_ioc.STATES`), still a string so front-ends keep reading words (the common `:COS` enum is `ITER-PCDH.md`'s later step); new `SUBSTAT` (raw, archived), `JOB` → long string, `TASKID`. **Still to build:** `CAM:STAT`; new `START:VAL` (job id) / `START:RBV`; control split into `HESTIA_PRINTER_START` and `HESTIA_PRINTER_SETPOINTS` | Aman, by PR (`docs/NAMING.md` first) |
-| Spool | a volume shared by the gateway (writes sliced jobs) and the IOC (reads, uploads) | Aman, by PR |
+| Gateway | `POST /print/prepare {model, kind: scad\|stl\|3mf, preset, name}` → `{job, estimate, material, picture}` · `POST /print/submit {job, recommendation}` → sends the card · `POST /print/approve {job}` (bot front-end only, as the tapping person) · `GET /print/jobs` (**built 2026-12-27 for the sim**, with `POST /print/reject`, and `GET /print/cards` and `/print/picture` for the bot; the picture is fetched on its own, and the 30 min run from when it was taken) · `POST /snapshot {device}` (**built 2026-12-06, tests only, not deployed:** a TV's screen as PNG or a device's own camera as JPEG, one fresh frame per call, logged as `<device>:CAM`, the screenshot's rules and 30/min budget; `/screenshot` unchanged; `GET /pvs` lists the devices the person may photograph in `snapshots`; env `HESTIA_CAMERAS`). Model size cap **TBD**. Same identity, rate limit and changelog as `/write` | Aman, by PR |
+| `gateway/access.py` | **Built 2026-12-27:** `may_print` (someone with a room), and `alarms`, a front-end that acts as itself and may only take pictures of shared areas. Residents may prepare, submit and approve; still to build: pause allowed to any resident on any job; resume/stop to the job's starter (or any resident for jobs Hestia didn't start) **(to confirm)** | Aman, by PR |
+| IOC (`HES:LR:PRINT1:`) | **Built 2026-12-06 (sim-tested, not deployed):** `STAT` from the CC2's codes, a fixed word list (`printer_ioc.STATES`), still a string so front-ends keep reading words (the common `:COS` enum is `ITER-PCDH.md`'s later step); new `SUBSTAT` (raw, archived), `JOB` → long string, `TASKID`. **Still to build:** `CAM:STAT`; `START:VAL` (job id) / `START:RBV` (last job sent) / `START:MSG` (why not) **built 2026-12-27, sim only**; control split into `HESTIA_PRINTER_START` and `HESTIA_PRINTER_SETPOINTS` | Aman, by PR (`docs/NAMING.md` first) |
+| Spool | a volume shared by the gateway (writes sliced jobs and approval records) and the IOC (reads, uploads, and renames a record to use it up, so an approval is good for one start even across restarts). Format: `ioc/print_spool.py`, imported by both | Aman, by PR |
 | Slicer | pinned CLI on the Obelisk; presets under `slicer/presets/` with `filament_density` set (license check before vendoring Elegoo's profiles) | Aman, by PR |
 | MCP | `print_prepare`, `print_submit`, `print_jobs`; `snapshot(device)` **built 2026-12-06** (an image: the camera's JPEG or a TV's PNG; a read, so no write opt-in) | Aman, by PR |
 | Web (pvdash) | **Built 2026-12-06:** a "picture" button on the printer's card (and "screenshot" on the TV's), shown only for the devices in `snapshots`; one picture per click, nothing automatic, each a log row | Aman, by PR |
 | OpenSCAD tool | hands over `.scad` (preferred: small, renders on the Obelisk, reproducible) or `.stl`, plus a sidecar: face down, material, quantity, key dimensions, supports needed | the OpenSCAD design's owner |
-| Bot | approval card; end-of-job and failure messages to the requester | Aman, by PR |
+| Bot | approval card (`bots/print_cards.py`, **built 2026-12-27, not yet tried in Discord**; off unless `HESTIA_PRINT_CARDS_CHANNEL_ID` is set); failure messages to the requester | Aman, by PR |
+| Alarm bot | **Built 2026-12-27:** says in #alerts when any job ends, with a picture (`alarms/print_jobs.py`). It can't name the requester yet | Aman, by PR |
 
 ## 7. Verification
 
@@ -195,6 +200,12 @@ A pause is the furthest Hestia goes on its own, and only on its own jobs.
 | 5, 6 | real print with pause and resume, touchscreen beside the log | states match at every step | session log |
 | 7 | sim end states; one real | message + picture ≤ 2 min | `test_print.py`, Discord |
 | 8, 9 | read a job record and `/log` as each roommate | complete chain; one row per picture | `test_print.py` |
+
+**Sim results, 2026-12-27** (`gateway/tests/test_print.py`, `ioc/tests/test_printer_states.py`,
+`alarms/tests/test_print_jobs.py`): items 2 and 4 pass; 3 passes for starts (nothing here can pause,
+stop or delete yet); 5 passes with a placeholder T_START of 30 s; 7 passes for "it ended", within 30 s
+on a replay of a real job. Not covered: slicing (a stand-in, Q10), the MCP tools, outcomes written
+back to the job record, 1, 6, and anything on the real printer or in Discord.
 
 ## 8. Measurement session, and the review gate
 
