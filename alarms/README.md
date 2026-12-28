@@ -45,7 +45,9 @@ It can't report the server itself going down, because it runs there too.
 
 ## Rule format
 `name`, `pv`, `when` (`<op> <number>`: `== != > < >= <=`), `severity` (`info|warning|critical`),
-`message`, optional `for:` debounce (`15s`, `2m`). See `alarms.example.yaml`.
+`message`, optional `for:` debounce (`15s`, `2m`), optional `unless:` (`pv` + `in: [...]`): while
+that text PV reads one of the listed states, the breach is normal and the rule stays quiet. List the
+states where it's normal, so a state nobody has seen yet still alarms. See `alarms.example.yaml`.
 
 ## Later
 - Rising/falling-edge latching is built in (`--recover` also notifies on clear).
