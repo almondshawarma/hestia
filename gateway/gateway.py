@@ -71,7 +71,8 @@ CA_STALE_S = 30.0         # no good CA read this long -> partly operational
 QUEUE_STUCK_S = 30.0      # a lane's head item waiting this long -> partly operational
 REBUILD_S = 60.0          # no good CA read this long -> rebuild the caproto Context
 # How long each class of device gets to report back before the answer is `unconfirmed` (R7).
-RBV_TIMEOUT_S = {"switch": 5.0, "tv": 8.0, "lcd": 5.0, "light": 3.0, "fan": 4.0}
+RBV_TIMEOUT_S = {"switch": 5.0, "tv": 8.0, "lcd": 5.0, "light": 3.0, "fan": 4.0,
+                 "printer": 8.0}      # the IOC asks the printer for its state every 3 s
 
 _CHAR_TYPES = (ChannelType.CHAR, ChannelType.TIME_CHAR)
 
@@ -154,6 +155,8 @@ def readback_for(pv: str, data) -> Readback | None:
         if sig == "MODE:VAL":
             return Readback(f"{base}:MODE:RBV", lambda v, _b: str(v).casefold() == str(want).casefold(), t)
         return Readback(f"{base}:{sig[:-4]}:RBV", lambda v, _b: _as_int(v) == want, t)
+    if dev.startswith("PRINT") and sig == "LIGHT:VAL":
+        return Readback(f"{base}:LIGHT:RBV", lambda v, _b: _as_int(v) == want, RBV_TIMEOUT_S["printer"])
     if dev.startswith("LCD"):
         return Readback(f"{base}:STAT",
                         lambda v, _b: str(v) == want or (want == "" and str(v) in ("", "IDLE")),
@@ -167,13 +170,15 @@ def pace_class(pv: str) -> str | None:
         return "switch"
     if len(p) >= 4 and p[2].startswith("TV") and ":".join(p[3:]) == "KEY:VAL":
         return "tv_key"
+    if len(p) >= 4 and p[2].startswith("PRINT"):
+        return "printer"
     return None
 
 
 # --- the gateway -------------------------------------------------------------------------------
 class Gateway:
     def __init__(self, *, policy_path: str | Path, db_path: str | Path, secrets: dict[str, str],
-                 names: list[str], switch_gap_s: float = 3.0, tv_key_gap_s: float = 1.0,
+                 names: list[str], switch_gap_s: float = 3.0, tv_key_gap_s: float = 1.0, printer_gap_s: float = 2.0,
                  rate_limit: int = 20, rate_window_s: float = 60.0, poll_s: float = 1.0,
                  snapshot_dir: str | Path | None = None, snapshot_keep: int = 7,
                  screens_cfg: dict[str, str] | None = None, screen_key: str = "",
@@ -183,7 +188,9 @@ class Gateway:
         self.catalog = set(self.names)
         self.secrets = {s: fe for fe, s in secrets.items() if s}     # secret -> front-end name
         self.log = Changelog(db_path)
-        self.lanes = {"switch": Lane("switch", switch_gap_s), "tv_key": Lane("tv_key", tv_key_gap_s)}
+        self.lanes = {"switch": Lane("switch", switch_gap_s), "tv_key": Lane("tv_key", tv_key_gap_s),
+                      # quick requests put the CC2 in a cooldown (printer-jobs.md, P13)
+                      "printer": Lane("printer", printer_gap_s)}
         self.limiter = RateLimiter(rate_limit, rate_window_s)
         self.poll_s = poll_s
         self._policy_path = Path(policy_path)

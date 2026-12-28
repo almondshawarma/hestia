@@ -3,8 +3,8 @@
 Three rules, in this order, decide every write:
 
   1. Kind. Only some kinds of PV are writable by anyone (switches, the TV's everyday controls, LCD
-     messages, dimmable lights, fans). The printer and every sensor stay read-only, owners included, until a device class
-     is added here on purpose. See WRITABLE_KINDS below.
+     messages, dimmable lights, fans, the printer's own light). The rest of the printer and every
+     sensor stay read-only, owners included, until a device class is added here on purpose. See WRITABLE_KINDS below.
   2. Area. A PV in a shared area (anything not HES:RM<x>:) is open to everyone; a room is open to
      the people whose `rooms` list it, and to owners.
   3. The same area rule decides what a person may READ, and which changelog entries they see.
@@ -36,6 +36,8 @@ KEYS = {"power", "home", "back", "up", "down", "left", "right", "enter",
 LIGHT_DEV = re.compile(r"(GLOBE|LAMP)\d+")
 LIGHT_WRITABLE = {"PWR:VAL", "BRT:VAL"}
 FAN_WRITABLE = {"PWR:VAL", "SPD:VAL", "OSC:VAL", "MODE:VAL", "TMR:VAL"}
+# The printer's chamber light, and nothing else on it (Aman, 2026-12-27; docs/design/printer-jobs.md).
+PRINT_WRITABLE = {"LIGHT:VAL"}
 FAN_MODES = {"normal", "natural", "sleep", "auto"}
 # Whole-number signals with a range other than on/off: (lowest, highest).
 RANGES = {"BRT:VAL": (1, 100), "SPD:VAL": (1, 5), "TMR:VAL": (1, 12)}
@@ -60,7 +62,8 @@ def writable_kind(pv: str) -> bool:
       LCD       HES:<A>:LCD<n>:MSG                     text on a puck's display
       light     HES:<A>:{GLOBE,LAMP}<n>:{PWR,BRT}:VAL  dimmable lights
       fan       HES:<A>:FAN<n>:{PWR,SPD,OSC,MODE,TMR}:VAL
-      printer   never: NOZ/BED heat things, CMD stops jobs (no interlock design yet)
+      printer   HES:<A>:PRINT<n>:LIGHT:VAL             its chamber light only; never NOZ/BED (they
+                                                       heat things), CMD, SPD or START
     """
     p = parts(pv)
     if len(p) < 4 or p[0] != "HES":
@@ -76,6 +79,8 @@ def writable_kind(pv: str) -> bool:
         return sig in LIGHT_WRITABLE
     if re.fullmatch(r"FAN\d+", dev):
         return sig in FAN_WRITABLE
+    if re.fullmatch(r"PRINT\d+", dev):
+        return sig in PRINT_WRITABLE
     return False
 
 
@@ -152,7 +157,7 @@ def coerce(pv: str, value):
             raise ValueError(f"expected {lo}-{hi}" + (
                 " (a remote write can't cancel the fan's off timer; use the fan's button)"
                 if sig == "TMR:VAL" and n == 0 else ""))
-    elif n not in (0, 1):                      # SW:<L>:VAL, PWR, MUTE, OSC are on/off
+    elif n not in (0, 1):                      # SW:<L>:VAL, PWR, MUTE, OSC, LIGHT are on/off
         raise ValueError("expected 0 or 1")
     return n
 

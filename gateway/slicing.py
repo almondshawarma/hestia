@@ -11,7 +11,8 @@ from dataclasses import dataclass
 import print_spool
 
 BED_MM = (256.0, 256.0, 256.0)
-KINDS = ("scad", "stl", "3mf")
+# Not .3mf: a slicer's project file can carry settings and G-code of its own, past the preset.
+KINDS = ("scad", "stl")
 
 
 class SliceRefused(Exception):
@@ -64,7 +65,6 @@ def check_model(model: bytes, kind) -> None:
         raise SliceRefused("the model is empty")
     ok = {"stl": model[:5].lower() == b"solid"
           or len(model) == 84 + 50 * int.from_bytes(model[80:84], "little"),
-          "3mf": model[:4] == b"PK\x03\x04",
           "scad": b"\x00" not in model}[kind]
     if not ok:
         raise SliceRefused(f"that isn't a {kind} file")

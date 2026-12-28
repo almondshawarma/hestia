@@ -14,6 +14,7 @@ Config (env; keep the access code OUT of git — public repo):
     HESTIA_PRINTER_HOST         printer IP (default 192.168.8.223 — reserve it on the router!)
     HESTIA_PRINTER_ACCESS_CODE  the code from the printer touchscreen (network/connectivity)
     HESTIA_PRINTER_CONTROL      "1" to allow writes (pause/stop/setpoints); default read-only
+    HESTIA_PRINTER_LIGHT        "1" to allow the chamber light only (LIGHT:VAL); nothing else opens
     HESTIA_PRINTER_AREA         PV area code (default LR — the printer lives in the living room;
                                 see docs/NAMING.md)
     HESTIA_PRINT_SPOOL          the gateway's folder of approved jobs (print_spool.py). SIM ONLY for
@@ -106,6 +107,9 @@ class Printer(PVGroup):
     spd     = pvproperty(value="", name="SPD:VAL", dtype=ChannelType.STRING,
                          doc="print speed mode: silent | balanced | sport | ludicrous")
 
+    light_val = pvproperty(value=0, name="LIGHT:VAL", doc="chamber light command: 1 on, 0 off "
+                                                          "(LIGHT:RBV is what the printer reports)")
+
     # Starting a job the gateway sliced and a resident approved (docs/design/printer-jobs.md, P7).
     start = pvproperty(value="", name="START:VAL", dtype=ChannelType.STRING,
                        doc="start an approved job by its id; nothing happens without its approval "
@@ -119,6 +123,9 @@ class Printer(PVGroup):
     # set by the source loop: the live pycentauri printer + whether writes are allowed
     _printer = None
     _control = False
+    # The light has its own permission (HESTIA_PRINTER_LIGHT), so allowing it opens nothing else:
+    # what switches it while connected and allowed, else None.
+    _set_light = None
     # START: the folder, and what sends a job to the printer. Only the sim sets _starter, so START
     # can't reach a real printer whatever the env, the gateway or a stray caput says.
     _spool: Path | None = None
@@ -177,6 +184,22 @@ class Printer(PVGroup):
                 await p.set_print_speed(str(value).strip().lower()); print(f"[printer] speed -> {value}", flush=True)
             except Exception as exc:  # noqa: BLE001
                 print(f"[printer] set speed failed: {exc!r}", flush=True)
+        return value
+
+    @light_val.putter
+    async def light_val(self, instance, value):
+        """Unlike the older commands this fails the put when it can't act: LIGHT:RBV may already
+        read what was asked for (the last value from a printer that has gone), and a quiet no-op
+        would then look confirmed."""
+        if value not in (0, 1):
+            raise ValueError("LIGHT:VAL takes 0 or 1")
+        if self._set_light is None:
+            why = ("not connected" if self._printer is None else
+                   "light control disabled (set HESTIA_PRINTER_LIGHT=1 to enable)")
+            print(f"[printer] {why}; light {value} refused", flush=True)
+            raise RuntimeError(why)
+        await self._set_light(bool(value))
+        print(f"[printer] light -> {'on' if value else 'off'}", flush=True)
         return value
 
     @start.putter
@@ -280,7 +303,8 @@ async def _push_status(g: Printer, st) -> None:
     await g.light_rbv.write(int((raw.get("LightStatus", {}) or {}).get("SecondLight", 0) or 0))
 
 
-async def cc2_loop(group: Printer, host: str, access_code: str, control: bool) -> None:
+async def cc2_loop(group: Printer, host: str, access_code: str, control: bool,
+                   light: bool = False) -> None:
     """Connect to the CC2 via pycentauri and stream status into the PVs (reconnect forever)."""
     try:
         from pycentauri import CC2Printer  # lazy so --sim/--list-pvs need no pycentauri
@@ -291,9 +315,13 @@ async def cc2_loop(group: Printer, host: str, access_code: str, control: bool) -
         printer = None
         try:
             printer = await CC2Printer.connect(host, access_code=access_code,
-                                               enable_control=control, push_period_ms=2000)
+                                               enable_control=control or light, push_period_ms=2000)
+            # pycentauri has one switch for every command, so with only the light allowed it's our
+            # own _control that keeps the rest shut.
             group._printer, group._control = printer, control
-            print(f"[printer] connected {host} (control={'ON' if control else 'read-only'})", flush=True)
+            group._set_light = printer.set_light if control or light else None
+            print(f"[printer] connected {host} (control={'ON' if control else 'read-only'}"
+                  f"{', light allowed' if light and not control else ''})", flush=True)
             first = True
             while True:
                 st = await printer.status()
@@ -303,7 +331,7 @@ async def cc2_loop(group: Printer, host: str, access_code: str, control: bool) -
                 await _push_status(group, st)
                 await asyncio.sleep(POLL_S)
         except Exception as exc:  # noqa: BLE001 (survive reboots / network blips)
-            group._printer = None
+            group._printer = group._set_light = None
             print(f"[printer] {host} error ({exc!r}); retry in 5s", flush=True)
             await asyncio.sleep(5)
         finally:
@@ -326,7 +354,7 @@ SIM_PHASES = (("heating", 8, 2, 1405), ("homing", 4, 2, 2801), ("leveling", 6, 2
 SIM_NEVER = float("-inf")       # `elapsed` for a printer that hasn't run a job
 
 
-def sim_status(elapsed: float, job: str = SIM_JOB, task: str = "sim-0001"):
+def sim_status(elapsed: float, job: str = SIM_JOB, task: str = "sim-0001", light: int = 1):
     """A pycentauri-shaped Status for the sim job `elapsed` seconds after it started."""
     if elapsed == SIM_NEVER:
         t, machine, sub, printed = 0.0, 1, 0, 0.0
@@ -357,7 +385,7 @@ def sim_status(elapsed: float, job: str = SIM_JOB, task: str = "sim-0001"):
         filename=job if running else "",
         raw={"PrintInfo": {"TaskId": task if running else ""},
              "CurrentFanSpeed": {"ModelFan": 230 if sub == 2075 else 0},
-             "LightStatus": {"SecondLight": 1},
+             "LightStatus": {"SecondLight": light},
              "_cc2": {"machine_status": machine, "sub_status": sub, "speed_mode": 1,
                       "filament_detected": int(sub == 2075 and remaining > 3),
                       "exception_status": [],
@@ -371,18 +399,21 @@ async def sim_loop(group: Printer, idle: bool = False, speed: float = 1.0) -> No
     total = sum(p[1] for p in SIM_PHASES) / speed
     print(f"[printer] SIM mode: {'idle' if idle else f'one fake {SIM_LAYERS}-layer job'} "
           f"(a job takes ~{total:.0f} s; no pycentauri needed).", flush=True)
-    now = {"t0": None if idle else time.monotonic(), "job": SIM_JOB, "n": 1}
+    now = {"t0": None if idle else time.monotonic(), "job": SIM_JOB, "n": 1, "light": 1}
 
     async def push():
         t0 = now["t0"]
         elapsed = SIM_NEVER if t0 is None else (time.monotonic() - t0) * speed
-        await _push_status(group, sim_status(elapsed, now["job"], f"sim-{now['n']:04d}"))
+        await _push_status(group, sim_status(elapsed, now["job"], f"sim-{now['n']:04d}", now["light"]))
 
     async def starter(filename: str, _gcode: bytes):
         now.update(t0=time.monotonic(), job=filename, n=now["n"] + 1)
         await push()                    # so a second START right behind this one finds it busy
 
-    group._starter = starter
+    async def set_light(on: bool):      # reported by the next status, as the real one does
+        now["light"] = int(on)
+
+    group._starter, group._set_light = starter, set_light
     while True:
         await push()
         await asyncio.sleep(max(0.2, POLL_S / speed))
@@ -405,8 +436,10 @@ def main(sim: bool = False, cc2_host: str | None = None, sim_idle: bool = False,
         control = os.environ.get("HESTIA_PRINTER_CONTROL", "").lower() in ("1", "true", "yes", "on")
         if not code:
             raise SystemExit("set HESTIA_PRINTER_ACCESS_CODE (from the printer touchscreen) for --cc2")
-        source, hook = f"CC2 {cc2_host} ({'control' if control else 'read-only'})", \
-            _startup_hook(cc2_loop, group, cc2_host, code, control)
+        light = os.environ.get("HESTIA_PRINTER_LIGHT", "").lower() in ("1", "true", "yes", "on")
+        allowed = "control" if control else "light only" if light else "read-only"
+        source, hook = f"CC2 {cc2_host} ({allowed})", \
+            _startup_hook(cc2_loop, group, cc2_host, code, control, light)
     elif sim:
         source, hook = "SIM (synthetic)", _startup_hook(sim_loop, group, sim_idle, sim_speed)
     else:

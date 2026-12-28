@@ -13,7 +13,13 @@ TABLE = [
     ("olive",   "HES:LR:SW:LIGHT:VAL",   True),    # owner, shared
     ("olive",   "HES:RMB:SW:LIGHT:VAL",  True),    # owner, own room
     ("olive",   "HES:RMA:SW:LIGHT:VAL",  True),    # owner sees and controls every room
-    ("olive",   "HES:LR:PRINT1:NOZ:VAL", False),   # printer: nobody, owners included
+    ("olive",   "HES:LR:PRINT1:NOZ:VAL", False),   # printer: nobody, owners included...
+    ("olive",   "HES:LR:PRINT1:BED:VAL", False),
+    ("olive",   "HES:LR:PRINT1:CMD:VAL", False),
+    ("olive",   "HES:LR:PRINT1:SPD:VAL", False),
+    ("olive",   "HES:LR:PRINT1:START:VAL", False),
+    ("olive",   "HES:LR:PRINT1:LIGHT:RBV", False),
+    ("rami",    "HES:LR:PRINT1:LIGHT:VAL", True),  # ...except its light, for anyone in a shared area
     ("olive",   "HES:LR:SW:LIGHT:RBV",   False),   # a readback is never writable
     ("rami",    "HES:LR:SW:FAN:VAL",     True),    # roommate, shared
     ("rami",    "HES:RMA:SW:LIGHT:VAL",  True),    # roommate, own room

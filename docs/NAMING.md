@@ -145,6 +145,7 @@ HES:LR:LCD1:STAT        what that LCD reports it is showing        (read  — tr
 HES:LR:PRINT1:PROG      3D-print job progress % (printer is in the living room)  (read)
 HES:LR:PRINT1:STAT      idle | heating | leveling | printing | paused | complete | …  (read)
 HES:LR:PRINT1:NOZ:VAL   nozzle setpoint / :RBV measured / :TGT active target  (write/read/read)
+HES:LR:PRINT1:LIGHT:VAL chamber light 0/1 / :RBV what the printer reports  (write/read)
 HES:LR:PRINT1:CMD:VAL   job control: pause | resume | stop         (write)
 HES:LR:PRINT1:START:VAL approved job id to print / :RBV last one sent / :MSG why not  (gateway only; sim for now)
 HES:BA:LEAK1:ALM        bathroom leak alarm
@@ -170,7 +171,7 @@ Because private rooms are prefixed `HES:RM<x>:`, access control is one area rule
 read and write, for every front-end (web, Discord, MCP):
 
 - **kind first:** only some kinds of PV are writable at all (switch setpoints, the TV's everyday
-  controls, LCD messages, dimmable lights, fans). Sensors and the printer stay read-only for everyone until a device class
+  controls, LCD messages, dimmable lights, fans, the printer's own light). Sensors and the rest of the printer stay read-only for everyone until a device class
   is added to `gateway/access.py` on purpose, by PR.
 - **shared areas** (`LR`, `KI`, …): everyone can read them and write the writable kinds.
 - **a room** `HES:RMx:*`: the people whose `rooms` list it in the policy's `people:` section, and
