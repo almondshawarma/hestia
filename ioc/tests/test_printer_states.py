@@ -47,6 +47,15 @@ def pushed(st):
     return g
 
 
+def test_the_sims_layer_counts_like_the_real_one():
+    """LAYER is the one being printed: 0 until the first, 1 during it, 2 once it's done (historian,
+    7 of 7 jobs, 2026-12-07 to 12-11). The first-layer picture waits for the 2."""
+    start = sum(d for name, d, *_ in p.SIM_PHASES if name != "printing")
+    layers = [p.sim_status(start + t).print_info.current_layer for t in (-1, 0, 0.1, 1.4, 1.6, 299.9)]
+    assert layers == [0, 0, 1, 1, 2, p.SIM_LAYERS]
+    assert p.sim_status(start + 1.4).progress == 0
+
+
 @pytest.mark.parametrize("machine,sub,want", [
     (1, 0, "idle"), (0, 0, "idle"),
     (2, 1405, "heating"), (2, 2801, "homing"), (2, 2901, "leveling"), (2, 2075, "printing"),
@@ -272,3 +281,135 @@ def test_a_lost_printer_takes_the_light_with_it(monkeypatch):
         assert ("status",) in fake.did and group._set_light is None
         task.cancel()
     asyncio.run(go())
+
+
+# --- P15: a printer that stops answering -----------------------------------------------------------
+READINGS = [n for n in p.pv_table() if not n.endswith((":VAL", "START:RBV", "START:MSG", "STOP:RBV", "STOP:MSG"))]
+
+
+def severities(pvdb):
+    return {n: int(c.alarm.severity) for n, c in pvdb.items()}
+
+
+def test_every_reading_goes_invalid_together_and_keeps_its_value():
+    pvdb, g = p.build()
+
+    async def go():
+        await p._push_status(g, live_status())
+        assert set(severities(pvdb).values()) == {0}
+        await g.lost()
+        sev = severities(pvdb)
+        assert {n for n, s in sev.items() if s == 3} == set(READINGS) and len(READINGS) > 15
+        assert g.stat.value == "printing" and g.noz_rbv.value == 219
+        await p._push_status(g, live_status())
+        assert set(severities(pvdb).values()) == {0}
+    asyncio.run(go())
+
+
+def test_a_silent_printer_is_noticed_while_its_loop_hangs(monkeypatch):
+    """The real failure: status() just waits. What marks the readings can't be the loop that waits."""
+    import pycentauri
+    pvdb, g = p.build()
+    fake, answers = FakePrinter(), [live_status(), live_status()]
+
+    async def status():
+        if answers:
+            return answers.pop()
+        await asyncio.sleep(60)
+    fake.status = status
+
+    async def connect(host, **k):
+        return fake
+    monkeypatch.setattr(pycentauri, "CC2Printer", SimpleNamespace(connect=connect))
+    monkeypatch.setattr(p, "POLL_S", 0.05)
+
+    async def go():
+        await g.lost()                                  # as main() does before serving
+        tasks = [asyncio.ensure_future(p.cc2_loop(g, "h", "code", False)),
+                 asyncio.ensure_future(p.watch_silence(g, 0.3))]
+        await asyncio.sleep(0.1)
+        assert g.stat.alarm.severity == 0
+        await asyncio.sleep(0.6)
+        assert g.stat.alarm.severity == 3 and g.stat.value == "printing"
+        for t in tasks:
+            t.cancel()
+    asyncio.run(go())
+
+
+def test_the_limit_meets_p15_but_outlasts_one_lost_answer():
+    from pycentauri import client
+    assert client.DEFAULT_REQUEST_TIMEOUT + 5 + 1 < p.SILENT_S <= 28
+
+
+def test_no_start_on_a_printer_that_isnt_answering(tmp_path):
+    approved(tmp_path)
+    sent = []
+
+    async def send(*a):
+        sent.append(a)
+
+    async def go():
+        _pvdb, g = p.build()
+        g._spool, g._starter = tmp_path, send
+        await p._push_status(g, p.sim_status(p.SIM_NEVER))
+        await g.lost()
+        await g.start.write(JOB)
+        return g
+    g = asyncio.run(go())
+    assert sent == [] and "isn't answering" in g.start_msg.value
+    assert (tmp_path / f"{JOB}.approved.json").exists()
+
+
+def test_a_refused_light_no_longer_marks_the_readings():
+    pvdb, g = p.build()
+
+    async def go():
+        await p._push_status(g, live_status())
+        with pytest.raises(RuntimeError):
+            await g.light_val.write(1)
+        assert g.noz_rbv.alarm.severity == 0
+    asyncio.run(go())
+
+
+# --- P14: stop one print, by its task id ---------------------------------------------------------
+def stop(task, elapsed=60.0, stopper=True, lost=False):
+    stops = []
+
+    async def do():
+        stops.append(1)
+
+    async def go():
+        _pvdb, g = p.build()
+        g._stopper = do if stopper else None
+        await p._push_status(g, p.sim_status(elapsed))
+        if lost:
+            await g.lost()
+        await g.stop_val.write(task)
+        return g
+    g = asyncio.run(go())
+    return len(stops), g.stop_rbv.value, g.stop_msg.value
+
+
+def test_stop_stops_the_print_it_names():
+    assert stop("sim-0001") == (1, "sim-0001", "")
+    assert stop("sim-0001", lost=True) == (1, "sim-0001", "")       # quiet isn't deaf: try
+
+
+@pytest.mark.parametrize("task,elapsed", [("sim-0000", 60.0), ("", 60.0), ("sim-0001", 1e6), ("", 1e6)])
+def test_stop_does_nothing_to_another_print_or_an_idle_printer(task, elapsed):
+    assert stop(task, elapsed) == (0, "", "that print isn't running")
+
+
+def test_the_real_printer_has_no_stop_path_yet():
+    assert stop("sim-0001", stopper=False) == (0, "", "stop isn't built for this printer")
+    assert "_stopper" not in inspect.getsource(p.cc2_loop)
+
+
+def test_a_stopped_sim_job_goes_through_the_printers_codes():
+    words = []
+    for t in range(100, 112):
+        cc = p.sim_status(float(t), stopped=102.5).raw["_cc2"]
+        words.append(p.state_word(cc["machine_status"], cc["sub_status"]))
+    assert list(dict.fromkeys(words)) == ["printing", "stopping", "stopped", "idle"]
+    over = p.sim_status(1e6, stopped=102.5)
+    assert over.filename == "" and 0 < over.progress < 100

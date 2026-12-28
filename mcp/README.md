@@ -8,6 +8,11 @@ Exposes the apartment's control system to an LLM as MCP tools, so Claude (or any
 (what the living-room TV shows now, as an image), `snapshot` (a picture of a device now: the
 printer's own camera, or a TV's screen). Both are reads, logged under your name.
 
+Where print jobs are on (`HESTIA_MCP_PRINT=1`; the simulated printer only, for now): `print_prepare`
+(slice a model, get the bed picture), `print_submit` (ask for approval) and `print_jobs` (which also lists the pictures taken while a job printed). The first two
+need the same opt-in as `set_pv`. No tool approves or stops a print, and the gateway refuses both from
+here: a resident does that on Discord ([design](../docs/design/printer-jobs.md)).
+
 ## Safety model (the important part)
 
 The model **proposes**; a deterministic gate **disposes**, and the gate isn't in this file. Every

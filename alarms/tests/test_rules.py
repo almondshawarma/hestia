@@ -88,3 +88,12 @@ def test_the_other_example_rules_are_unchanged():
     rules = {r.name: r for r in load_rules(str(EXAMPLE))}
     assert len(rules) == 5
     assert [n for n, r in rules.items() if r.unless_pv] == ["printer-filament-runout"]
+
+
+def test_an_invalid_reading_neither_fires_nor_clears():
+    """A silent printer's last values are kept, marked INVALID: they aren't news."""
+    from types import SimpleNamespace as NS
+    from alarm_bot import fresh
+    assert fresh(NS(data=[7.0], metadata=NS(severity=1))) == [7.0]
+    with pytest.raises(ValueError):
+        fresh(NS(data=[7.0], metadata=NS(severity=3)))

@@ -36,7 +36,8 @@ CA_PORTS = {"puck_ioc.py": 5164, "switch_ioc.py": 5176, "tv_ioc.py": 5177,
             "light_ioc.py": 5178, "fan_ioc.py": 5179, "printer_ioc.py": 5175}
 # The sim printer waits for a START and prints 20x faster (a job is ~16 s); its spool is a temp folder.
 SPOOL = Path(tempfile.mkdtemp(prefix="hestia-spool-"))
-SIM_ARGS = {"printer_ioc.py": ["--sim-idle", "--sim-speed", "20"]}
+UNPLUG = SPOOL / "unplugged"        # while this exists the sim printer doesn't answer
+SIM_ARGS = {"printer_ioc.py": ["--sim-idle", "--sim-speed", "20", "--sim-unplug", str(UNPLUG)]}
 os.environ["EPICS_CA_ADDR_LIST"] = " ".join(f"127.0.0.1:{p}" for p in CA_PORTS.values())
 os.environ["EPICS_CA_AUTO_ADDR_LIST"] = "no"
 os.environ["HESTIA_PRINTER_AREA"] = "LR"

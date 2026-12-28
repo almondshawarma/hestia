@@ -2,7 +2,8 @@
 """Hestia MCP: the apartment's PVs as tools for an LLM, acting as ONE person per request.
 
 Tools: list_pvs, describe, get_pv, get_history (from InfluxDB), set_pv, tv_screenshot, snapshot,
-list_scenes, run_scene. Every read and write goes
+list_scenes, run_scene; and print_prepare, print_submit, print_jobs where HESTIA_MCP_PRINT=1 (a
+gateway with print jobs on: the simulated printer only, for now). Every read and write goes
 through the write gateway (gateway/) under the person's own token, so the model sees and controls
 exactly what that person could from the web or Discord: the same policy, pacing, readback and
 changelog. The model proposes; the gateway disposes. Authorization never lives here.
@@ -25,6 +26,8 @@ Requires the `mcp` SDK 1.x (see requirements.txt). This process holds no Channel
 from __future__ import annotations
 
 import argparse
+import base64
+import json
 import os
 import sys
 from pathlib import Path
@@ -53,6 +56,10 @@ mcp = FastMCP(
     ),
 )
 GW = GatewayClient("mcp")
+# Print jobs are sim-only (docs/design/printer-jobs.md), so their tools aren't even listed elsewhere.
+PRINT_TOOLS = os.environ.get("HESTIA_MCP_PRINT") == "1"
+NOT_ALLOWED = {"ok": False, "error": "this person hasn't let the AI act (stdio: HESTIA_MCP_ALLOW_WRITE=1; "
+                                     "HTTP: the X-Hestia-Allow-Write: 1 header)"}
 DOWN = {"ok": False, "error": "control unavailable: the Hestia gateway is down"}
 
 
@@ -103,7 +110,8 @@ def describe() -> str:
             "fan on remotely also starts its off timer (a safe state that doesn't need Hestia); a remote "
             "write can't cancel it, only the fan's button can. The printer: LIGHT:VAL is its chamber light "
             "(0/1; its camera sees little without it), the only thing on it you can write. STAT says whether a device is "
-            "reachable. You act as one person: you see and control their areas only. A write answers "
+            "reachable. severity 3 (INVALID) means the device isn't answering: the value is only its last "
+            "one, so don't report it as current. You act as one person: you see and control their areas only. A write answers "
             "confirmed (with the readback), unconfirmed, sent, refused or error; only `confirmed` "
             "means the device did it. Switch writes are paced 3 s apart, so don't retry quickly. "
             "To change several things together (e.g. lights off and the TV on), see list_scenes.")
@@ -159,8 +167,7 @@ def set_pv(name: str, value: str, ctx: Context) -> dict:
     says whether the device confirmed it."""
     token, via, may_write = who(ctx)
     if not may_write:
-        return {"ok": False, "error": "this person hasn't let the AI act (stdio: "
-                "HESTIA_MCP_ALLOW_WRITE=1; HTTP: the X-Hestia-Allow-Write: 1 header)"}
+        return NOT_ALLOWED
     v: object = value
     try:
         v = int(value)
@@ -190,8 +197,7 @@ def run_scene(name: str, ctx: Context) -> dict:
     permission to act as set_pv."""
     token, via, may_write = who(ctx)
     if not may_write:
-        return {"ok": False, "error": "this person hasn't let the AI act (stdio: "
-                "HESTIA_MCP_ALLOW_WRITE=1; HTTP: the X-Hestia-Allow-Write: 1 header)"}
+        return NOT_ALLOWED
     try:
         return GW.scene(token, name, via=via)
     except GatewayDown:
@@ -229,6 +235,85 @@ def snapshot(ctx: Context, device: str = "HES:LR:PRINT1") -> list | dict:
     if img is None:
         return {"ok": False, "device": device, "error": meta.get("error") or "no picture"}
     return _picture(device, img, meta)
+
+
+# --- printing (docs/design/printer-jobs.md). No approve and no stop here, and the gateway would refuse
+# them from this front-end anyway: those are a person's tap on Discord. ---
+async def print_prepare(ctx: Context, model: str, kind: str, preset: str, name: str) -> list | dict:
+    """Get a 3D print ready: slice a model and take a fresh picture of the printer's bed. Starts
+    nothing. `kind` is "scad" (preferred: `model` is OpenSCAD source, in mm, one part sitting flat on
+    z=0, no larger than 256 mm each way) or "stl" (`model` is the file in base64). `preset` picks the
+    material and settings: print_jobs lists them. `name` is a short name for the part.
+
+    Usually takes seconds, at most 6 minutes; if your client gives up first, look in print_jobs. Look
+    hard at the picture that comes back: is the bed empty, the plate on, the last part gone? Then tell
+    the person the time, the grams, the material it needs, any slicer warnings and what you see. If
+    they want it, call print_submit within 30 minutes of the picture."""
+    from anyio import to_thread
+    token, via, may_write = who(ctx)
+    if not may_write:
+        return NOT_ALLOWED
+    if kind != "stl":       # text; the gateway refuses the kinds it doesn't take, by name
+        model = base64.b64encode(model.encode()).decode()
+    body = {"model": model, "kind": kind, "preset": preset, "name": name}
+    try:        # in a thread: FastMCP runs a plain function on the event loop, stalling everyone's calls
+        r = await to_thread.run_sync(lambda: GW.print_step(token, "prepare", body, via))
+        img = await to_thread.run_sync(lambda: GW.print_picture(r["job"], token, via)) if r.get("ok") else None
+    except GatewayDown:
+        return DOWN
+    if not r.get("ok"):
+        return r
+    if img is None:
+        return {**r, "ok": False, "error": "prepared, but its bed picture couldn't be read: don't submit it"}
+    return [json.dumps(r), Image(data=img, format="jpeg")]
+
+
+async def print_submit(ctx: Context, job: str, recommendation: str) -> dict:
+    """Ask the residents to approve a prepared print, only once your person has said they want it.
+    `recommendation` goes on the Discord card under your name: say what you saw on the bed, whether
+    you'd print it, and any doubt. This doesn't start anything: a resident has to tap Approve on
+    Discord, and you can't approve for them or by any other route."""
+    from anyio import to_thread
+    token, via, may_write = who(ctx)
+    if not may_write:
+        return NOT_ALLOWED
+    try:
+        r = await to_thread.run_sync(lambda: GW.print_step(
+            token, "submit", {"job": job, "recommendation": recommendation}, via))
+    except GatewayDown:
+        return DOWN
+    if r.get("ok"):
+        tenth, half = (round((r.get("seconds") or 0) * f / 60) for f in (0.1, 0.5))
+        r["next"] = (
+            "Waiting for a resident to tap Approve on Discord; print_jobs shows when they have. If you're "
+            "still here once it's printing, take a snapshot after the first layer (print_jobs lists the "
+            "pictures the house has posted to Discord), "
+            f"about {tenth} min in (10 %) and about {half} min in (50 %), and tell your person what you "
+            "see. You can only advise: you can't pause or stop it. If it looks wrong, say so plainly and "
+            "tell them to use Stop on Discord (/printer), or the printer's touchscreen.")
+    return r
+
+
+async def print_jobs(ctx: Context) -> dict:
+    """The house's recent print jobs and their state (prepared, waiting for approval, started,
+    stopped, expired, stale, rejected...), whether the printer is ready, and the presets
+    print_prepare takes. "started" means the printer confirmed the start, not that the print is done:
+    read HES:LR:PRINT1:STAT and PROG for that."""
+    from anyio import to_thread
+    token, via, _ = who(ctx)
+    try:
+        r = await to_thread.run_sync(lambda: GW.print_jobs(token, via=via))
+    except GatewayDown:
+        return DOWN
+    keep = ("id", "name", "state", "reason", "requester", "decided_by", "preset", "material", "seconds",
+            "grams", "layers", "warnings", "created", "expires", "pictures")
+    return {**r, "jobs": [{k: j.get(k) for k in keep} for j in r["jobs"]]} if "jobs" in r else r
+
+
+if PRINT_TOOLS:
+    mcp.tool(structured_output=False)(print_prepare)        # an image, not JSON
+    mcp.tool()(print_submit)
+    mcp.tool()(print_jobs)
 
 
 def _picture(device: str, img: bytes, meta: dict) -> list:

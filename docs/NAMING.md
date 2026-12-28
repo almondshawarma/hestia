@@ -142,12 +142,14 @@ HES:LR:SW:AB:VAL        living-room plate flipping the light between bedrooms A 
 HES:KI:SW:STOVE:VAL     kitchen light by the stove
 HES:LR:LCD1:MSG         flash text on the living-room puck's LCD  (write — string)
 HES:LR:LCD1:STAT        what that LCD reports it is showing        (read  — trust this one)
+HES:LR:PRINT1:LAYER     layer being printed: 0 before the first, 1 during it, 2 once it's done  (read)
 HES:LR:PRINT1:PROG      3D-print job progress % (printer is in the living room)  (read)
 HES:LR:PRINT1:STAT      idle | heating | leveling | printing | paused | complete | …  (read)
 HES:LR:PRINT1:NOZ:VAL   nozzle setpoint / :RBV measured / :TGT active target  (write/read/read)
 HES:LR:PRINT1:LIGHT:VAL chamber light 0/1 / :RBV what the printer reports  (write/read)
 HES:LR:PRINT1:CMD:VAL   job control: pause | resume | stop         (write)
 HES:LR:PRINT1:START:VAL approved job id to print / :RBV last one sent / :MSG why not  (gateway only; sim for now)
+HES:LR:PRINT1:STOP:VAL  TASKID of the print to stop / :RBV last one sent / :MSG why not  (gateway only; sim for now)
 HES:BA:LEAK1:ALM        bathroom leak alarm
 HES:EXT:RAD1:CPM        balcony background radiation
 HES:SYS:PWR:W           whole-apartment power draw
