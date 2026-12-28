@@ -19,6 +19,7 @@ from urllib.parse import quote, urlparse
 
 CONNECT_S = 1.5        # "control unavailable" must show within 2 s (design R11)
 ANSWER_S = 90.0        # a switch write can wait out a queue of others, 3 s apart, plus its readback
+SLICE_S = 360.0        # preparing a print waits for the slicer (at most 330 s), then a bed picture
 
 
 class GatewayDown(Exception):
@@ -32,7 +33,7 @@ class GatewayClient:
             os.environ.get(f"HESTIA_GW_SECRET_{frontend.upper()}", "")
 
     def _call(self, method: str, path: str, user: str | None, body: dict | None = None,
-              via: str | None = None):
+              via: str | None = None, answer_s: float = ANSWER_S):
         conn = http.client.HTTPConnection(self.url.hostname or "127.0.0.1", self.url.port or 80,
                                           timeout=CONNECT_S)
         try:
@@ -40,7 +41,7 @@ class GatewayClient:
                 conn.connect()
             except OSError as exc:
                 raise GatewayDown(str(exc)) from None
-            conn.sock.settimeout(ANSWER_S)
+            conn.sock.settimeout(answer_s)
             headers = {"Authorization": f"Bearer {self.secret}", "Content-Type": "application/json"}
             if user:
                 headers["X-Hestia-User"] = str(user)
@@ -54,7 +55,7 @@ class GatewayClient:
         finally:
             conn.close()
 
-    def _request(self, method: str, path: str, user: str | None) -> bytes | None:
+    def _request(self, method: str, path: str, user: str | None, via: str | None = None) -> bytes | None:
         """The raw body of a 200, or None."""
         conn = http.client.HTTPConnection(self.url.hostname or "127.0.0.1", self.url.port or 80,
                                           timeout=10.0)
@@ -62,6 +63,8 @@ class GatewayClient:
             headers = {"Authorization": f"Bearer {self.secret}"}
             if user:
                 headers["X-Hestia-User"] = str(user)
+            if via is not None:
+                headers["X-Hestia-Tailscale"] = via
             conn.request(method, path, headers=headers)
             r = conn.getresponse()
             data = r.read()
@@ -141,21 +144,24 @@ class GatewayClient:
     # --- print jobs (docs/design/printer-jobs.md; sim only for now, so a real gateway says 404) -----
     def print_step(self, user, step: str, body: dict, via: str | None = None) -> dict:
         """prepare {model (base64), kind, preset, name} | submit {job, recommendation} |
-        approve {job} | reject {job} -> {ok, verdict, job, error, ...}. The gateway takes approve and
-        reject from the Discord bot only."""
-        return self._call("POST", f"/print/{step}", user, body, via)[1]
+        approve {job} | reject {job} | stop {task} -> {ok, verdict, job, error, ...}. The gateway takes
+        approve, reject and stop from the Discord bot only."""
+        return self._call("POST", f"/print/{step}", user, body, via,
+                          SLICE_S if step == "prepare" else ANSWER_S)[1]
 
-    def print_jobs(self, user, via: str | None = None) -> list[dict]:
-        return self._call("GET", "/print/jobs", user, via=via)[1].get("jobs", [])
+    def print_jobs(self, user, via: str | None = None) -> dict:
+        """-> {jobs: [...], printer: "ready" or why not, presets: {name: material}} or {error}"""
+        return self._call("GET", "/print/jobs", user, via=via)[1]
 
     def print_cards(self) -> list[dict]:
         """The jobs waiting for a resident's approval, for the bot to show."""
         return self._call("GET", "/print/cards", None)[1].get("cards", [])
 
-    def print_picture(self, job: str) -> bytes | None:
-        """The bed picture a waiting job is judged on (taken when it was prepared)."""
+    def print_picture(self, job: str, user=None, via: str | None = None) -> bytes | None:
+        """The bed picture a waiting job is judged on (taken when it was prepared). The bot needs no
+        user; anyone else is a resident."""
         try:
-            return self._request("GET", f"/print/picture?job={quote(job)}", None)
+            return self._request("GET", f"/print/picture?job={quote(job)}", user, via)
         except GatewayDown:
             return None
 

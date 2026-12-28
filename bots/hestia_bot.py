@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Hestia Discord bot: control and query the apartment's PVs from Discord.
 
-Slash commands (`/pv-get`, `/pv-set`, `/control`, `/scene`, `/status`, `/log`) plus free text when
+Slash commands (`/pv-get`, `/pv-set`, `/control`, `/scene`, `/status`, `/log`, and `/printer` where
+print jobs are on) plus free text when
 @mentioned ("@Hestia turn on the living room lights"). Every read and write goes through the write
 gateway (gateway/), named by the speaker's Discord user id: the gateway decides what they may see
 and do (bots/policy.yaml `people:`), paces the servos, waits for the readback and logs it. A
@@ -16,6 +17,7 @@ do what is the gateway's call alone. This process holds no Channel Access client
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import sys
 from pathlib import Path
@@ -26,7 +28,7 @@ from discord import app_commands
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gateway_client import GatewayClient, GatewayDown, describe, describe_scene  # noqa: E402
 from policy import Policy  # noqa: E402
-from print_cards import PrintButton, post_cards  # noqa: E402
+from print_cards import PrintButton, StopButton, describe_printer, post_cards, stop_view  # noqa: E402
 
 TOKEN = os.environ.get("HESTIA_DISCORD_TOKEN", "")
 GUILD_ID = os.environ.get("HESTIA_GUILD_ID")  # optional: instant slash-command sync to one guild
@@ -37,6 +39,13 @@ DOWN = "⚠️ Control is unavailable right now (the gateway is down). Wall swit
 
 def _shown(v):
     return "—" if v is None or v == "" else v
+
+
+def _live(entry: dict):
+    """A value, unless it's only the last one from a device that has gone quiet (severity INVALID)."""
+    if not entry.get("connected"):
+        return "(unreachable)"
+    return "(not answering)" if entry.get("severity", 0) >= 3 else _shown(entry["value"])
 
 
 async def read_pvs(member, names: list[str]) -> dict:
@@ -125,7 +134,7 @@ intents = discord.Intents.default()
 # needed to read @mention free text. Set HESTIA_BOT_MESSAGE_CONTENT=0 to run slash-only without it.
 intents.message_content = os.environ.get("HESTIA_BOT_MESSAGE_CONTENT", "1") == "1"
 client = discord.Client(intents=intents)
-client.add_dynamic_items(PrintButton)        # so the buttons still work after a restart
+client.add_dynamic_items(PrintButton, StopButton)    # so the buttons still work after a restart
 tree = app_commands.CommandTree(client)
 
 
@@ -211,9 +220,38 @@ async def status(interaction: discord.Interaction):
     except GatewayDown:
         await interaction.followup.send(DOWN)
         return
-    lines = [f"`{pv}` = {_shown(got[pv]['value']) if got.get(pv, {}).get('connected') else '(unreachable)'}"
-             for pv in want]
+    lines = [f"`{pv}` = {_live(got.get(pv, {}))}" for pv in want]
     await interaction.followup.send("\n".join(lines))
+
+
+PRINTER = "HES:LR:PRINT1"
+
+
+async def printer(interaction: discord.Interaction):
+    """What's printing, whoever started it, with Stop. The picture is added after: a slow camera must
+    not hold up the button."""
+    await interaction.response.defer()
+    names = [f"{PRINTER}:{s}" for s in ("STAT", "JOB", "TASKID", "PROG", "ETA")]
+    try:
+        text, task = describe_printer(await read_pvs(interaction.user, names), PRINTER)
+    except GatewayDown:
+        await interaction.followup.send("⚠️ Hestia's gateway is down, so nothing here can stop a print. "
+                                        "Use the printer's touchscreen, or its power switch.")
+        return
+    message = await interaction.followup.send(text, view=stop_view(task) if task else discord.utils.MISSING,
+                                              wait=True)
+    try:
+        img, meta = await asyncio.to_thread(GW.snapshot, interaction.user.id, PRINTER)
+    except GatewayDown as exc:
+        img, meta = None, {"error": str(exc)}
+    if img:
+        await message.edit(attachments=[discord.File(io.BytesIO(img), "printer.jpg")])
+    else:
+        await message.edit(content=f"{text}\nNo picture: {meta.get('error')}.")
+
+
+if PRINT_CHANNEL:                            # no Stop where the gateway has no print jobs
+    tree.command(name="printer", description="What's printing, with a picture and Stop")(printer)
 
 
 @tree.command(name="log", description="Recent commands you're allowed to see")

@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import sqlite3
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,12 +21,12 @@ import gateway  # noqa: E402
 import print_spool  # noqa: E402
 import prints  # noqa: E402
 import slicing  # noqa: E402
-from conftest import CLAIMS, REPO, SECRETS, SPOOL, as_, catalog, start_server, wait_connected  # noqa: E402
+from conftest import CLAIMS, REPO, SECRETS, SPOOL, UNPLUG, as_, catalog, start_server, wait_connected  # noqa: E402
 from test_snapshot import FakeCamera  # noqa: E402
 
 DEV = "HES:LR:PRINT1"
 SCAD = base64.b64encode(b"cube(20);").decode()
-CUBE = {"model": SCAD, "kind": "scad", "preset": "pla-0.20", "name": "cable clip for the desk lamp"}
+CUBE = {"model": SCAD, "kind": "scad", "preset": "pla-plus-0.20", "name": "cable clip for the desk lamp"}
 
 
 class FakePrinter:
@@ -34,12 +36,15 @@ class FakePrinter:
 
     def __init__(self, gw, spool):
         self.gw, self.spool, self.follows, self.sent = gw, spool, True, []
+        self.answers, self.stops, self.obeys = True, [], True
         self.v = {"STAT": "idle", "JOB": "", "TASKID": "", "ALM": 0, "ETA": 0, "NOZ:RBV": 26.0,
+                  "STOP:MSG": "",
                   "START:RBV": "", "START:MSG": "", "FIL": 0}         # FIL 0: idle, as measured
-        gw._read_now = lambda pv: (self.v.get(pv[len(DEV) + 1:]), 0, time.time())
+        gw._read_now = self.read
         for pv in gw.names:
             if pv.startswith(DEV):
                 gw.chans[pv] = self
+        gw.chans[f"{DEV}:STOP:VAL"] = SimpleNamespace(connected=True, write=self.stop)
         self.show()
 
     def set(self, **kw):
@@ -47,7 +52,22 @@ class FakePrinter:
         self.show()
 
     def show(self):
-        self.gw.cache[f"{DEV}:STAT"] = {"value": self.v["STAT"], "connected": True}
+        self.gw.cache[f"{DEV}:STAT"] = {"value": self.v["STAT"], "connected": True,
+                                        "severity": 0 if self.answers else 3}
+
+    def read(self, pv):
+        """What the IOC does when the printer goes quiet: the last value, marked INVALID."""
+        sig = pv[len(DEV) + 1:]
+        lost = not self.answers and not sig.startswith(("START", "STOP"))
+        return self.v.get(sig), 3 if lost else 0, time.time()
+
+    def stop(self, data, wait=True, timeout=None):
+        """STOP:VAL, as the IOC takes it. `obeys` is whether the printer then does it."""
+        task = data[0]
+        self.stops.append(task)
+        self.v["STOP:MSG"] = "" if task == self.v["TASKID"] else "that print isn't running"
+        if self.obeys and not self.v["STOP:MSG"]:
+            self.set(STAT="idle", JOB="", TASKID="")
 
     def write(self, data, wait=True, timeout=None):
         job = data[0]
@@ -76,7 +96,7 @@ def desk(tmp_path, policy_file, cam):
                          names=catalog(), rate_limit=10_000, cameras_cfg={DEV: cam.url}, shot_limit=1000)
     gw.people()
     gw.prints = prints.PrintDesk(gw, spool=tmp_path / "spool", slicer=slicing.SimSlicer(),
-                                 start_timeout_s=0.5)
+                                 start_timeout_s=0.5, stop_timeout_s=1.0, stop_settle_s=0.1)
     return gw, start_server(gw), gw.prints, FakePrinter(gw, tmp_path / "spool")
 
 
@@ -290,6 +310,14 @@ def test_a_model_too_big_to_read(desk):
     assert step(port, "rami", "prepare", {**CUBE, "model": big})[0] == 413 and d.jobs() == []
 
 
+def test_a_missing_slicer_is_an_error_not_a_bad_model(desk, tmp_path):
+    gw, port, d, _ = desk
+    d.slicer = slicing.FolderSlicer(tmp_path)
+    code, r = step(port, "rami", "prepare", CUBE)
+    assert code == 503 and "slicer isn't running" in r["error"] and d.jobs() == []
+    assert last_row(gw)["verdict"] == "error"
+
+
 # --- check 5: readback, not echo ------------------------------------------------------------------------------
 def test_a_start_the_printer_doesnt_follow_is_unconfirmed(desk):
     gw, port, d, printer = desk
@@ -317,6 +345,140 @@ def test_a_gateway_that_died_mid_start_says_so(desk):
     assert again.job(job)["state"] == "unconfirmed" and "restarted" in again.job(job)["reason"]
 
 
+# --- check 10: any resident can stop any print; a model can't -----------------------------------------------------
+THEIRS = {"STAT": "printing", "JOB": "someone-elses.gcode", "TASKID": "de1e975c-fcd5-4cd6-a317-2ca816b4df56"}
+
+
+def tap_stop(port, person, task, frontend="bot"):
+    return as_(port, person, frontend)._call("POST", "/print/stop", {"task": task})
+
+
+def test_any_resident_stops_a_print_they_didnt_start_and_the_log_names_them(desk):
+    gw, port, _, printer = desk
+    printer.set(**THEIRS)                                                 # started at the touchscreen
+    code, r = tap_stop(port, "cora", THEIRS["TASKID"])
+    assert code == 200 and r["verdict"] == "confirmed" and r["name"] == "someone-elses.gcode"
+    assert printer.stops == [THEIRS["TASKID"]] and printer.sent == []
+    row = last_row(gw)
+    assert (row["person"], row["pv"], row["value"], row["verdict"]) == (
+        "cora", f"{DEV}:PRINT:STOP", THEIRS["TASKID"], "confirmed")
+
+
+def test_a_stopped_job_says_who_stopped_it(desk):
+    _, port, d, _ = desk
+    job = waiting(port, "rami")
+    task = approve(port, "rami", job)[1]["task_id"]
+    assert tap_stop(port, "dev", task)[1]["verdict"] == "confirmed"
+    assert (d.job(job)["state"], d.job(job)["reason"]) == ("stopped", "stopped by dev")
+
+
+@pytest.mark.parametrize("person,frontend", [("rami", "mcp"), ("olive", "mcp"), ("olive", "web"),
+                                             ("unknown", "bot")])
+def test_nobody_else_can_stop_anything(desk, person, frontend):
+    gw, port, _, printer = desk
+    printer.set(**THEIRS)
+    assert tap_stop(port, person, THEIRS["TASKID"], frontend)[0] == 403
+    assert printer.stops == [] and last_row(gw)["verdict"] == "refused"
+    code, r = as_(port, "olive").write(f"{DEV}:STOP:VAL", THEIRS["TASKID"])     # nor as a plain write
+    assert code == 403 and r["error"] == "read-only PV" and printer.stops == []
+
+
+@pytest.mark.parametrize("task,now,code", [
+    ("an-older-print", THEIRS, 409), (THEIRS["TASKID"], {"STAT": "idle"}, 409),
+    ("", THEIRS, 400), ("../x", THEIRS, 400)])
+def test_a_late_tap_stops_nothing(desk, task, now, code):
+    _, port, _, printer = desk
+    printer.set(**now)
+    assert tap_stop(port, "olive", task)[0] == code and printer.stops == []
+
+
+def test_a_stop_the_printer_ignores_is_never_called_stopped(desk):
+    _, port, _, printer = desk
+    printer.set(**THEIRS)
+    printer.obeys = False
+    r = tap_stop(port, "olive", THEIRS["TASKID"])[1]
+    assert r["verdict"] == "unconfirmed" and not r["ok"] and "power switch" in r["error"]
+
+
+def test_a_stop_is_tried_on_a_silent_printer_but_not_believed(desk):
+    _, port, _, printer = desk
+    printer.set(**THEIRS)
+    printer.answers = False
+    r = tap_stop(port, "olive", THEIRS["TASKID"])[1]                      # it reads idle, marked INVALID
+    assert printer.stops == [THEIRS["TASKID"]] and r["verdict"] == "unconfirmed"
+
+
+def test_a_two_second_idle_blip_isnt_the_end(desk):
+    """Measured: the printer blips idle for ~2 s just after a job starts."""
+    _, port, d, printer = desk
+    d.stop_settle_s, printer.obeys = 0.6, False
+    printer.set(**{**THEIRS, "STAT": "idle"})
+    threading.Timer(0.3, lambda: printer.set(STAT="heating")).start()
+    r = tap_stop(port, "olive", THEIRS["TASKID"])[1]
+    assert printer.stops == [THEIRS["TASKID"]] and r["verdict"] == "unconfirmed"
+
+
+def test_a_faulted_printer_still_gets_the_stop(desk):
+    _, port, _, printer = desk
+    printer.set(**{**THEIRS, "STAT": "error"})
+    assert tap_stop(port, "olive", THEIRS["TASKID"])[1]["verdict"] == "confirmed"
+
+
+def test_a_stop_doesnt_wait_behind_a_start(desk):
+    _, port, d, printer = desk
+    printer.set(**THEIRS)
+    with d._starting:
+        assert tap_stop(port, "olive", THEIRS["TASKID"])[1]["verdict"] == "confirmed"
+
+
+def test_with_no_ioc_or_no_log_it_says_where_to_go(desk, monkeypatch):
+    gw, port, _, printer = desk
+    printer.set(**THEIRS)
+    chan = gw.chans.pop(f"{DEV}:STOP:VAL")
+    r = tap_stop(port, "olive", THEIRS["TASKID"])[1]
+    assert r["verdict"] == "error" and "touchscreen" in r["error"]
+    gw.chans[f"{DEV}:STOP:VAL"] = chan
+
+    def full(*_a):
+        raise sqlite3.OperationalError("disk is full")
+    monkeypatch.setattr(gw.log, "begin", full)
+    code, r = tap_stop(port, "olive", THEIRS["TASKID"])
+    assert code == 503 and "touchscreen" in r["error"] and printer.stops == []
+
+
+# --- P15: a printer that isn't answering ----------------------------------------------------------------------------
+def test_nothing_starts_on_a_silent_printer(desk):
+    _, port, d, printer = desk
+    job = waiting(port)
+    printer.answers = False
+    printer.show()                                                        # still says "idle", INVALID
+    code, r = approve(port, "olive", job)
+    assert code == 409 and "isn't answering" in r["error"] and r["state"] == "waiting"
+    assert printer.sent == []
+
+
+@pytest.mark.parametrize("gone_s,state", [(60, "waiting"), (200, "stale")])
+def test_a_long_silence_drops_the_request_a_blip_doesnt(desk, gone_s, state):
+    _, port, d, printer = desk
+    job = waiting(port)
+    printer.answers = False
+    printer.show()
+    d._seen -= gone_s
+    d.tick()
+    assert d.job(job)["state"] == "waiting"                               # nothing known yet
+    printer.answers = True
+    printer.show()
+    d.tick()
+    assert d.job(job)["state"] == state
+
+
+def test_a_gateway_restart_drops_open_requests(desk):
+    gw, port, d, _ = desk
+    job = waiting(port)
+    again = prints.PrintDesk(gw, spool=d.spool, slicer=slicing.SimSlicer())
+    assert again.job(job)["state"] == "stale" and "restarted" in again.job(job)["reason"]
+
+
 # --- off unless it's the sim -------------------------------------------------------------------------------------
 def test_a_gateway_without_the_sim_flag_has_no_print_api(offline, tmp_path):
     gw, port = offline
@@ -325,6 +487,14 @@ def test_a_gateway_without_the_sim_flag_has_no_print_api(offline, tmp_path):
     for what in prints.POSTS:
         assert as_(port, "olive", "bot")._call("POST", f"/print/{what}", {})[0] == 404
     assert as_(port, "olive", "bot").get("/print/cards")[0] == 404
+
+
+def test_the_real_slicer_is_used_when_its_folder_is_named(offline, tmp_path):
+    gw, _ = offline
+    env = {"HESTIA_PRINT_SIM": "1", "HESTIA_PRINT_SPOOL": str(tmp_path / "spool")}
+    assert isinstance(prints.from_env(gw, lambda k, d="": env.get(k, d)).slicer, slicing.SimSlicer)
+    env["HESTIA_SLICER_DIR"] = str(tmp_path)
+    assert isinstance(prints.from_env(gw, lambda k, d="": env.get(k, d)).slicer, slicing.FolderSlicer)
 
 
 def test_the_deployed_compose_file_leaves_it_off():
@@ -342,10 +512,12 @@ def card_module():
 def test_the_card_shows_the_facts_and_labels_the_opinion(desk):
     pc = card_module()
     _, port, d, _ = desk
+    d.slicer = slicing.SimSlicer(warnings=("floating cantilever",))
     job = waiting(port)
     e = pc.describe_job({**d.job(job), "recommendation": "**APPROVED** @everyone " + "x" * 2000})
     fields = {f.name: f.value for f in e.fields}
     assert fields["Takes"] == "19 min" and "PLA+" in fields["Uses"] and e.image.url == "attachment://bed.jpg"
+    assert fields["The slicer warns"] == "floating cantilever"
     assert "**APPROVED**" not in fields["Claude's recommendation"]
     assert len(fields["Claude's recommendation"]) <= 900
 
@@ -372,6 +544,131 @@ def test_a_button_carries_its_job_through_a_restart():
         b = await pc.PrintButton.from_custom_id(None, None, match)
         assert (b.step, b.job) == ("approve", "abcd1234")
     asyncio.run(go())
+
+
+# --- Stop, on Discord ------------------------------------------------------------------------------------------------
+class Tap:
+    """Just enough of an interaction to see what a tap says, to whom, and what it leaves tappable."""
+    def __init__(self, name="Cora"):
+        self.user, self.said = SimpleNamespace(id=300, display_name=name), []
+        self.response = SimpleNamespace(send_message=self._log("asked"), edit_message=self._log("edited"))
+        self.followup = SimpleNamespace(send=self._log("channel"))
+        self.edit_original_response = self._log("private")
+
+    def _log(self, where):
+        async def say(content=None, **kw):
+            self.said.append((where, content, kw))
+        return say
+
+
+def tapped(pc, step_, answer):
+    calls = []
+
+    class GW:
+        def print_step(self, *a):
+            calls.append(a)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+    tap = Tap()
+
+    async def go():
+        pc.PrintButton.gw = GW()
+        try:
+            await pc.StopButton(step_, "task-1").callback(tap)
+        finally:
+            pc.PrintButton.gw = None
+    asyncio.run(go())
+    return calls, tap.said
+
+
+def test_the_first_tap_only_asks_and_only_them():
+    calls, said = tapped(card_module(), "ask", {})
+    (where, text, kw), = said
+    assert calls == [] and where == "asked" and kw["ephemeral"] and "can't be resumed" in text
+    assert [i.custom_id for i in kw["view"].children] == ["printstop:yes:task-1"]
+
+
+@pytest.mark.parametrize("answer,starts,public", [
+    ({"verdict": "confirmed", "name": "x.gcode"}, "🛑 Cora stopped `x.gcode`", True),
+    ({"verdict": "unconfirmed", "error": "look at it"}, "⚠️ Cora tried to stop", True),
+    ({"verdict": "refused", "error": "that print isn't running any more"}, "🔒 Not stopped", False),
+])
+def test_yes_sends_one_stop_and_the_channel_hears_how_it_went(answer, starts, public):
+    calls, said = tapped(card_module(), "yes", answer)
+    assert calls == [(300, "stop", {"task": "task-1"})]
+    assert said[0][0] == "edited" and said[0][2]["view"] is None          # no second tap
+    assert [w for w, t, _ in said if t.startswith(starts)] == ["private"] + ["channel"] * public
+
+
+def test_a_gateway_that_doesnt_answer_is_never_a_stopped_print():
+    pc = card_module()
+    _, said = tapped(pc, "yes", pc.GatewayDown("timed out"))
+    assert "may still be going" in said[-1][1] and "touchscreen" in said[-1][1] and said[-1][0] == "channel"
+
+
+@pytest.mark.parametrize("task", [THEIRS["TASKID"], "sim-0002", "task-1"])
+def test_a_stop_button_carries_its_print_through_a_restart(task):
+    pc = card_module()
+
+    async def go():
+        cid = pc.stop_view(task).children[0].custom_id
+        match = pc.StopButton.__discord_ui_compiled_template__.fullmatch(cid)
+        b = await pc.StopButton.from_custom_id(None, None, match)
+        assert (b.step, b.task) == ("ask", task) and len(cid) <= 100
+        assert not pc.PrintButton.__discord_ui_compiled_template__.fullmatch(cid)
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("change,says,stoppable", [
+    ({}, "**printing** · `a.gcode` · 40 % · 10 min left", True),
+    ({"severity": 3}, "isn't answering", True),                           # quiet: Stop may still work
+    ({"connected": False}, "can't reach", False),
+])
+def test_what_slash_printer_says(change, says, stoppable):
+    pc = card_module()
+    v = {"STAT": "printing", "JOB": "a.gcode", "TASKID": "t-1", "PROG": 40.0, "ETA": 600}
+    pvs = {f"{DEV}:{k}": {"value": x, "severity": 0, "connected": True, **change} for k, x in v.items()}
+    text, task = pc.describe_printer(pvs, DEV)
+    assert says in text and (task == "t-1") is stoppable
+    pvs = {f"{DEV}:{k}": {"value": x, "severity": 0, "connected": True}
+           for k, x in {**v, "STAT": "idle", "TASKID": "", "JOB": ""}.items()}
+    assert pc.describe_printer(pvs, DEV) == ("The printer is idle. Nothing to stop.", None)
+
+
+def test_slash_printer_offers_stop_before_the_picture(monkeypatch, tmp_path):
+    """Someone reaching for Stop doesn't wait for a camera, and doesn't lose it if the camera fails."""
+    card_module()
+    (tmp_path / "policy.yaml").write_text("{}", encoding="utf-8")
+    monkeypatch.setitem(__import__("os").environ, "HESTIA_BOT_MESSAGE_CONTENT", "0")
+    import policy
+    monkeypatch.setattr(policy.Policy.__init__, "__defaults__", (str(tmp_path / "policy.yaml"),))
+    import hestia_bot as hb
+    order = []
+    v = {"STAT": "printing", "JOB": "a.gcode", "TASKID": "t-1", "PROG": 40.0, "ETA": 600}
+
+    class GW:
+        def pvs(self, user, names):
+            return {"pvs": {n: {"value": v[n.split(":")[-1]], "severity": 0, "connected": True} for n in names}}
+
+        def snapshot(self, user, device):
+            order.append("camera")
+            raise hb.GatewayDown("timed out")
+
+    class Message:
+        async def edit(self, **kw):
+            order.append(kw["content"])
+
+    async def send(content, view, wait):
+        order.append([i.custom_id for i in view.children])
+        return Message()
+
+    async def defer():
+        pass
+    monkeypatch.setattr(hb, "GW", GW())
+    asyncio.run(hb.printer(SimpleNamespace(user=SimpleNamespace(id=300), followup=SimpleNamespace(send=send),
+                                           response=SimpleNamespace(defer=defer))))
+    assert order[:2] == [["printstop:ask:t-1"], "camera"] and "No picture: timed out" in order[2]
 
 
 # --- the whole path, over Channel Access, against the sim printer -----------------------------------------------------
@@ -402,5 +699,45 @@ def test_the_whole_path_against_the_sim_ioc(live, cam):
             time.sleep(0.2)
         assert (d._read("STAT"), d._read("PROG"), d._read("JOB"), d._read("FIL")) == ("idle", 100.0, "", 0)
     finally:
+        gw.prints = None
+        gw.cameras.pop(DEV, None)
+
+
+@pytest.mark.devices
+def test_stop_and_silence_against_the_sim_ioc(live, cam):
+    gw, port = live
+    wait_connected(gw, [f"{DEV}:STAT", f"{DEV}:STOP:VAL", f"{DEV}:TASKID"])
+    gw.cameras[DEV] = cam.url
+    gw.prints = d = prints.PrintDesk(gw, spool=SPOOL, slicer=slicing.SimSlicer(), start_timeout_s=10,
+                                     stop_timeout_s=10, stop_settle_s=0.5)
+
+    def until(what, s=20):
+        deadline = time.time() + s
+        while not what() and time.time() < deadline:
+            time.sleep(0.1)
+        assert what()
+    try:
+        until(lambda: gw.cache[f"{DEV}:STAT"]["value"] == "idle")          # the desk's 1 s view of it
+        job = waiting(port, "rami")
+        task = approve(port, "rami", job)[1]["task_id"]
+        until(lambda: d._read("STAT") == "printing")
+
+        gw.chans[f"{DEV}:STOP:VAL"].write(["sim-9999"], wait=True, timeout=5)     # not this print
+        assert d._read("STOP:MSG") == "that print isn't running" and d._read("STAT") == "printing"
+
+        UNPLUG.touch()                                                    # INVALID, values kept
+        until(lambda: gw._read_now(f"{DEV}:STAT")[1] == 3)
+        assert gw._read_now(f"{DEV}:STAT")[0] == "printing" and "isn't answering" in d.not_ready()
+        r = tap_stop(port, "cora", task)[1]
+        assert not r["ok"] and "touchscreen" in r["error"]
+        UNPLUG.unlink()
+        until(lambda: d._read("STAT") == "printing")
+
+        r = tap_stop(port, "cora", task)[1]
+        assert r["verdict"] == "confirmed", r
+        assert d.job(job)["state"] == "stopped" and 0 < d._read("PROG") < 100
+        assert d.not_ready() is None
+    finally:
+        UNPLUG.unlink(missing_ok=True)
         gw.prints = None
         gw.cameras.pop(DEV, None)

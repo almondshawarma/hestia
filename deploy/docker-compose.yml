@@ -145,6 +145,32 @@ services:
       - hestia_gateway_data:/data   # the changelog (back this up)
     depends_on: [hestia-ioc-puck]
 
+  # The slicer: a model in, G-code out, through a folder it shares with the gateway (slicer/README.md).
+  # Its limits are the point (docs/design/printer-jobs.md, P16): a model is someone's program, so it
+  # gets no network, none of the house's files, and no way to take the server's memory.
+  # Behind a profile, so `docker compose up -d` leaves it alone: print jobs are still off (the gateway
+  # has neither this volume nor its print settings until the design's review gate passes).
+  #   docker compose run --rm hestia-slicer --selftest
+  hestia-slicer:
+    build:
+      context: ..
+      dockerfile: slicer/Dockerfile
+    image: hestia/slicer:latest
+    profiles: ["print"]
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    mem_limit: 2g
+    memswap_limit: 2g               # the same number: no swap
+    cpus: 2
+    pids_limit: 256
+    read_only: true
+    tmpfs: ["/tmp:size=512m"]       # counts towards the 2 GB
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - hestia_slicer:/slice
+
   # Live PV dashboard, themed to match the Helios homepage. A thin front-end for the gateway: it
   # passes on who the person is (from `tailscale serve`) and draws what the gateway answers. It
   # holds no Channel Access client. See web/pvdash/.
@@ -235,3 +261,4 @@ volumes:
   hestia_mqtt_log:
   hestia_tv_token:
   hestia_gateway_data:
+  hestia_slicer:

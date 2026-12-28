@@ -23,6 +23,9 @@ With `HESTIA_PRINT_JOBS` set (the compose file sets `HES:LR:PRINT1`), the bot po
 ends: its name, progress, layer, how long it took, and a picture of the bed (`print_jobs.py`). The
 printer never reports "complete", so the end is running → not running, held for 10 s.
 
+A reading whose severity is INVALID (the device isn't answering, so it's only the last value) is skipped:
+no rule fires or clears on it.
+
 What it calls the ending is `how_it_ended()`: until that rule is written, every job is "Print ended".
 
 The picture comes from the write gateway, so it's logged like everyone's. Put the same random

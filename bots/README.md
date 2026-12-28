@@ -25,12 +25,17 @@ servos, waits for the readback and logs the command. The bot holds no Channel Ac
 Answers say what the device did: ✅ confirmed (with the readback), ⚠️ unconfirmed, 📨 sent (TV keys
 report nothing back), 🔒 refused (with the reason).
 
-## Print approvals (sim only for now)
+## Print approvals and Stop (sim only for now)
 
 `print_cards.py` shows each print waiting for a resident's OK as a card: the bed picture, the estimate,
 what the asker's Claude thinks, and **Approve** / **Reject**. Off unless `HESTIA_PRINT_CARDS_CHANNEL_ID`
 is set, and only useful with a gateway that has the simulated printer
 ([design](../docs/design/printer-jobs.md)).
+
+Once a print starts, its card has **Stop**, and `/printer` shows whatever is printing, whoever started
+it, with a picture and the same button. Any resident may stop any print. It asks once, and says
+"stopped" only when the printer does. It's a convenience, not an emergency stop: if it isn't confirmed,
+use the printer's touchscreen or power switch.
 
 ## Set up
 

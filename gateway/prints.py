@@ -8,13 +8,17 @@ one (printer_ioc.py, `_starter`).
     submit    ask for approval, with the asker's recommendation -> Discord card     (any resident)
     approve   a resident taps the card; everything is checked again; the IOC starts it; the
               printer's own readbacks confirm it                       (the Discord bot only: P1)
+    stop      a resident stops the print with this task id, whoever started it
+                                                                      (the Discord bot only: P14)
 
     prepared ─▶ waiting ─▶ starting ─▶ started | unconfirmed | failed
+        │          │                       └─▶ stopped (by a resident, and the printer agreed)
         └──────────┴─▶ expired (30 min after the picture) | stale (the printer was used since the
-                       picture) | rejected
+                       picture, or could have been) | rejected
 
-What keeps a model from approving its own print is the front-end: approve and reject are refused from
-anything but the bot, which only calls them when Discord says who tapped.
+What keeps a model from approving its own print, or stopping anyone's, is the front-end: approve,
+reject and stop are refused from anything but the bot, which only calls them when Discord says who
+tapped. Nothing here stops a print on its own (P4).
 """
 from __future__ import annotations
 
@@ -33,6 +37,12 @@ from access import UNKNOWN, Person, may_print
 TTL_S = 30 * 60             # an approval is for a bed picture at most this old
 START_TIMEOUT_S = 30.0      # T_START is TBD (Q3): a guess, good enough for the sim
 CLAIM_S = 60.0              # how long the IOC has to claim an approval
+STOP_TIMEOUT_S = 60.0       # T_STOP is TBD (Q12). With the put, inside the bot's 90 s wait
+STOP_SETTLE_S = 5.0         # "idle" must hold this long: the printer blips idle ~2 s as a job starts
+BLIND_S = 120.0             # out of sight this long, someone could have printed something short
+OVER = ("idle", "complete", "stopped")      # not "error": a faulted printer may still be hot
+TASK_ID = re.compile(r"[0-9A-Za-z-]{1,39}")         # the printer's own id for a print (TASKID)
+AT_THE_PRINTER = "stop it at its touchscreen, or its power switch"
 KEEP_FILES_S = 30 * 86400   # G-code and pictures; the record stays
 MAX_MODEL = 1024 * 1024     # TBD
 OPEN = ("prepared", "waiting")
@@ -44,26 +54,33 @@ CREATE TABLE IF NOT EXISTS print_jobs (
     model_sha256 TEXT NOT NULL, gcode_sha256 TEXT NOT NULL, filename TEXT NOT NULL,
     seconds INTEGER, grams REAL, layers INTEGER,
     requester TEXT NOT NULL, frontend TEXT NOT NULL, recommendation TEXT,
-    decided_by TEXT, decided_at REAL, task_id TEXT, reason TEXT
+    decided_by TEXT, decided_at REAL, task_id TEXT, reason TEXT, warnings TEXT
 );
 """
 
 
 class PrintDesk:
     def __init__(self, gw, *, spool: str | Path, slicer, device: str = "HES:LR:PRINT1",
-                 ttl_s: float = TTL_S, start_timeout_s: float = START_TIMEOUT_S):
+                 ttl_s: float = TTL_S, start_timeout_s: float = START_TIMEOUT_S,
+                 stop_timeout_s: float = STOP_TIMEOUT_S, stop_settle_s: float = STOP_SETTLE_S):
         self.gw, self.slicer, self.device = gw, slicer, device
         self.spool = Path(spool)
         self.spool.mkdir(parents=True, exist_ok=True)
         self.ttl_s, self.start_timeout_s = ttl_s, start_timeout_s
+        self.stop_timeout_s, self.stop_settle_s = stop_timeout_s, stop_settle_s
         self._lock = threading.Lock()               # the database
         self._starting = threading.Lock()           # one start at a time, check to confirmation
+        self._stopping = threading.Lock()           # one STOP put at a time, never behind a start
+        self._seen = time.monotonic()               # when the printer last gave a reading we believe
         self._db = sqlite3.connect(gw.log.path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.executescript(SCHEMA)
+        if "warnings" not in {r["name"] for r in self._db.execute("PRAGMA table_info(print_jobs)")}:
+            self._db.execute("ALTER TABLE print_jobs ADD COLUMN warnings TEXT")
         self._db.execute("UPDATE print_jobs SET state='unconfirmed', reason='the gateway restarted "
                          "during the start: look at the printer' WHERE state='starting'")
+        self._stale("the gateway restarted after the bed picture: prepare it again")
 
     # --- records ----------------------------------------------------------------------------------
     def _exec(self, sql: str, args=()) -> list[sqlite3.Row]:
@@ -103,14 +120,22 @@ class PrintDesk:
     # --- the clock ----------------------------------------------------------------------------------
     def tick(self) -> None:
         """Expire what's too old, and drop a request once the printer has been used since its bed
-        picture: what's on the bed now isn't what the person would be approving."""
+        picture, or has been out of sight long enough that it could have been: what's on the bed now
+        may not be what the person would be approving."""
         now = time.time()
         self._exec("UPDATE print_jobs SET state='expired', reason='nobody approved it in time' "
                    "WHERE state IN ('prepared','waiting') AND expires < ?", (now,))
         stat = self.gw.cache.get(f"{self.device}:STAT", {})
-        if stat.get("connected") and stat.get("value") != "idle":
-            self._exec("UPDATE print_jobs SET state='stale', reason='the printer was used after the "
-                       "bed picture: prepare it again' WHERE state IN ('prepared','waiting')")
+        if stat.get("connected") and stat.get("severity", 0) < 3:
+            blind, self._seen = time.monotonic() - self._seen, time.monotonic()
+            if stat.get("value") != "idle":
+                self._stale("the printer was used after the bed picture: prepare it again")
+            elif blind > BLIND_S:
+                self._stale("the printer was out of sight after the bed picture: prepare it again")
+
+    def _stale(self, reason: str) -> None:
+        self._exec("UPDATE print_jobs SET state='stale', reason=? WHERE state IN ('prepared','waiting')",
+                   (reason,))
 
     def start(self) -> "PrintDesk":
         def run():
@@ -184,7 +209,7 @@ class PrintDesk:
         try:
             made, limits = slicing.make(self.slicer, model, kind, preset)
         except slicing.SliceRefused as exc:
-            return no(str(exc), 400)
+            return no(str(exc), exc.code, exc.verdict)
         # The picture comes after the slice, so it's as fresh as it can be. Logged under the
         # requester's name like any picture. No picture, no job: it's what the person approves on.
         code, img, meta = self.gw.snapshot(frontend, claim, self.device, via=via)
@@ -196,13 +221,14 @@ class PrintDesk:
         print_spool.gcode_path(self.spool, job).write_bytes(made.gcode)
         print_spool._path(self.spool, job, "-bed.jpg").write_bytes(img)
         self._exec("INSERT INTO print_jobs(id, created, expires, state, name, kind, preset, material, "
-                   "model_sha256, gcode_sha256, filename, seconds, grams, layers, requester, frontend) "
-                   "VALUES (?,?,?,'prepared',?,?,?,?,?,?,?,?,?,?,?,?)",
+                   "model_sha256, gcode_sha256, filename, seconds, grams, layers, requester, frontend, "
+                   "warnings) VALUES (?,?,?,'prepared',?,?,?,?,?,?,?,?,?,?,?,?,?)",
                    (job, now, now + self.ttl_s, name, kind, preset, limits.material,
                     print_spool.sha256(model), sha, f"hestia-{job}-{name}.gcode", made.seconds,
-                    made.grams, made.layers, person.name, frontend))
+                    made.grams, made.layers, person.name, frontend, "; ".join(made.warnings) or None))
         return self._answer(person, frontend, "prepare", job, 200, "done", seconds=made.seconds,
                             grams=made.grams, layers=made.layers, material=limits.material,
+                            size_mm=list(made.size_mm), slicer_warnings=list(made.warnings),
                             expires=now + self.ttl_s, printer=self.not_ready() or "ready",
                             picture_taken_at=float(meta["X-Taken-At"]))
 
@@ -227,7 +253,8 @@ class PrintDesk:
             return no("say what you think of the bed picture (recommendation)", 400)
         if not self._move(job, ("prepared",), "waiting", recommendation=advice):
             return no(self._closed(job), 409)
-        return self._answer(person, frontend, "submit", job, 200, "done", expires=rec["expires"])
+        return self._answer(person, frontend, "submit", job, 200, "done", expires=rec["expires"],
+                            seconds=rec["seconds"], layers=rec["layers"])
 
     def _closed(self, job: str) -> str:
         rec = self.job(job) or {}
@@ -317,8 +344,73 @@ class PrintDesk:
         return "unconfirmed", (put_error or f"sent, but the printer didn't start it within "
                                f"{self.start_timeout_s:.0f} s") + ": look at its screen", None
 
+    # --- stop (P14) -----------------------------------------------------------------------------------
+    def stop(self, frontend: str, claim, req: dict, via=None) -> tuple[int, dict]:
+        """Any resident, any print, whoever started it. `task` names the print they were looking at, so
+        a late tap can't stop the next one. No rate limit, and no waiting behind a start. Tried even
+        when the printer isn't answering: it may still hear, and the answer says it wasn't confirmed."""
+        person, task = self._who(frontend, claim, via), str(req.get("task") or "")
 
-POSTS = ("prepare", "submit", "approve", "reject")
+        def no(reason: str, code: int, verdict: str = "refused", row: int | None = None):
+            return self._answer(person, frontend, "stop", task, code, verdict, reason, row, task_id=task)
+
+        if frontend != "bot":
+            return no("a person stops a print with the button on Discord, or at the printer; nothing "
+                      "else can", 403)
+        if not may_print(person):
+            return no("only a resident can stop a print", 403)
+        if not TASK_ID.fullmatch(task):
+            return no("which print? (task)", 400)
+        if self._is_over(task):
+            return no("that print isn't running any more", 409)
+        try:
+            row = self.gw.log.begin(person, frontend, f"{self.device}:PRINT:STOP", task)
+        except sqlite3.Error as exc:                                   # no log, no action (R8)
+            return 503, {"ok": False, "verdict": "error", "task_id": task,
+                         "error": f"nothing was sent, the log is unavailable ({exc}): {AT_THE_PRINTER}"}
+        name, deadline = self._read("JOB"), time.monotonic() + self.stop_timeout_s
+        if refused := self._send_stop(task):
+            if self._is_over(task):         # it ended, or someone else stopped it, just before
+                return no("that print isn't running any more", 409, row=row)
+            return no(f"the printer didn't take the stop ({refused}): {AT_THE_PRINTER}", 502, "error", row)
+        while time.monotonic() < deadline:
+            if self._is_over(task):
+                self._exec("UPDATE print_jobs SET state='stopped', reason=? WHERE task_id=? AND "
+                           "state='started'", (f"stopped by {person.name}", task))
+                return self._answer(person, frontend, "stop", task, 200, "confirmed", "", row,
+                                    task_id=task, name=name)
+            time.sleep(0.2)
+        return self._answer(person, frontend, "stop", task, 200, "unconfirmed",
+                            f"told to stop, but it hasn't said it did after {self.stop_timeout_s:.0f} s: "
+                            f"look at it, and if it's still going, {AT_THE_PRINTER}", row,
+                            task_id=task, name=name)
+
+    def _is_over(self, task: str) -> bool:
+        """Does the printer itself say this print isn't running, and keep saying it? Never while it
+        isn't answering: a wrong "stopped" is the worst answer there is."""
+        since = time.monotonic()
+        while True:
+            stat, now = self._read("STAT"), self._read("TASKID")
+            if stat is None or not (stat in OVER or (now and now != task)):
+                return False
+            if time.monotonic() - since >= self.stop_settle_s:
+                return True
+            time.sleep(0.2)
+
+    def _send_stop(self, task: str) -> str:
+        """Write STOP:VAL once -> why it certainly didn't go, or "" if it did or may have."""
+        chan = self.gw.chans.get(f"{self.device}:STOP:VAL")
+        if chan is None or not chan.connected:
+            return "its IOC is offline"
+        with self._stopping:                # STOP:MSG is about the last put: don't read another's
+            try:
+                chan.write([task], wait=True, timeout=5.0)
+            except Exception:  # noqa: BLE001 (it may have got there: only the printer can say)
+                return ""
+            return self._read("STOP:MSG") or ""
+
+
+POSTS = ("prepare", "submit", "approve", "reject", "stop")
 
 
 def handle_get(desk: PrintDesk, frontend: str, person: Person, what: str, q: dict):
@@ -329,7 +421,8 @@ def handle_get(desk: PrintDesk, frontend: str, person: Person, what: str, q: dic
         return 403, {"ok": False, "error": "only a resident can see print jobs"}
     if what == "jobs" and person is not UNKNOWN:
         desk.tick()
-        return 200, {"jobs": desk.jobs()}
+        return 200, {"jobs": desk.jobs(), "printer": desk.not_ready() or "ready",
+                     "presets": {n: p.material for n, p in desk.slicer.presets.items()}}
     if what == "picture":
         img = desk.picture((q.get("job") or [""])[0])
         return (200, img) if img else (404, {"ok": False, "error": "no picture for that job"})
@@ -337,7 +430,10 @@ def handle_get(desk: PrintDesk, frontend: str, person: Person, what: str, q: dic
 
 
 def from_env(gw, env) -> PrintDesk | None:
-    """The desk, if this gateway was told it has the simulated printer. Never otherwise."""
+    """The desk, if this gateway was told it has the simulated printer. Never otherwise. The slicer is
+    the real one when HESTIA_SLICER_DIR names the folder it shares with it."""
     if env("HESTIA_PRINT_SIM", "") != "1" or not env("HESTIA_PRINT_SPOOL", ""):
         return None
-    return PrintDesk(gw, spool=env("HESTIA_PRINT_SPOOL"), slicer=slicing.SimSlicer()).start()
+    folder = env("HESTIA_SLICER_DIR", "")
+    slicer = slicing.FolderSlicer(folder) if folder else slicing.SimSlicer()
+    return PrintDesk(gw, spool=env("HESTIA_PRINT_SPOOL"), slicer=slicer).start()

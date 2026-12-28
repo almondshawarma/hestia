@@ -100,6 +100,14 @@ def pv_value(data):
     return bytes(bytearray(data)).split(b"\x00", 1)[0].decode("utf-8", "replace")
 
 
+def fresh(response):
+    """A read's data, unless its severity is INVALID: that means the device isn't answering and this is
+    its last value, or only a default. Raises then, so a rule neither fires nor clears on it."""
+    if int(response.metadata.severity) >= 3:
+        raise ValueError("INVALID: not a live reading")
+    return response.data
+
+
 def check(rule: Rule, read, now: float):
     """Evaluate one rule; `read(pv)` returns a PV's first element. Returns (edge, value)."""
     value = float(read(rule.pv))
@@ -357,10 +365,10 @@ def main() -> None:
     pv_objs = dict(zip(names, ctx.get_pvs(*names)))
 
     def read(pv: str):
-        return pv_objs[pv].read(timeout=1.0).data[0]
+        return fresh(pv_objs[pv].read(data_type="time", timeout=1.0))[0]
 
     def read_value(pv: str):
-        return pv_value(pv_objs[pv].read(timeout=1.0).data)
+        return pv_value(fresh(pv_objs[pv].read(data_type="time", timeout=1.0)))
 
     print(f"[alarms] watching {len(pv_objs)} PVs, {len(rules)} rules "
           f"({'DRY-RUN' if args.dry_run else 'Discord'})", flush=True)

@@ -33,7 +33,8 @@ def remote(tmp_path, policy_file):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     mport = free_port()
     env = {**os.environ, "PYTHONUNBUFFERED": "1", "HESTIA_MCP_PORT": str(mport),
-           "HESTIA_GATEWAY_URL": f"http://127.0.0.1:{gport}", "HESTIA_GW_SECRET_MCP": SECRETS["mcp"]}
+           "HESTIA_GATEWAY_URL": f"http://127.0.0.1:{gport}", "HESTIA_GW_SECRET_MCP": SECRETS["mcp"],
+           "HESTIA_MCP_PRINT": "1"}
     env.pop("HESTIA_MCP_TOKEN", None)
     proc = subprocess.Popen([sys.executable, str(REPO / "mcp" / "hestia_mcp.py"), "--http"], env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -240,3 +241,98 @@ def test_printer_snapshot_comes_back_as_a_jpeg(remote):
     row = gw.log.entries(gw.person("web", "olive@example"), 2)[1]
     assert (row["person"], row["frontend"], row["pv"], row["verdict"]) == (
         "rami", "mcp", "HES:LR:PRINT1:CAM", "captured")
+
+
+# --- print jobs: Claude prepares and asks; only a person's tap starts or stops anything ------------
+def session(url, h, steps):
+    """Run `await steps(s)` in one MCP session."""
+    import anyio
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    async def go():
+        async with streamablehttp_client(url, headers=h) as (r, w, _):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                return await steps(s)
+    return anyio.run(go)
+
+
+@pytest.fixture
+def printing(remote, tmp_path):
+    pytest.importorskip("PIL")
+    import prints
+    import slicing
+    from test_print import DEV, FakePrinter
+    from test_snapshot import FakeCamera
+    gw, url = remote
+    cam = FakeCamera("still")
+    gw.cameras = {DEV: cam.url}
+    gw.prints = prints.PrintDesk(gw, spool=tmp_path / "spool", slicer=slicing.SimSlicer())
+    yield gw, url, FakePrinter(gw, tmp_path / "spool")
+    cam.close()
+
+
+PART = {"model": "cube(20);", "kind": "scad", "preset": "pla-0.20", "name": "clip"}
+
+
+def test_a_claude_can_prepare_and_ask_but_nothing_starts(printing):
+    gw, url, printer = printing
+
+    async def steps(s):
+        listed = json.loads((await s.call_tool("print_jobs", {})).content[0].text)
+        got = await s.call_tool("print_prepare", PART)
+        job = json.loads(got.content[0].text)["job"]
+        asked = await s.call_tool("print_submit", {"job": job, "recommendation": "Bed is clear."})
+        after = json.loads((await s.call_tool("print_jobs", {})).content[0].text)
+        return listed, got, job, json.loads(asked.content[0].text), after
+    listed, got, job, asked, after = session(url, headers(TOKENS["rami"], "rami@example", write=True), steps)
+    assert listed["presets"]["pla-0.20"] == "PLA" and listed["printer"] == "ready" and listed["jobs"] == []
+    assert [c.type for c in got.content] == ["text", "image"] and got.content[1].mimeType == "image/jpeg"
+    assert asked["ok"] and "can't pause or stop" in asked["next"] and "about 2 min in (10 %)" in asked["next"]
+    assert [(j["id"], j["state"], j["requester"]) for j in after["jobs"]] == [(job, "waiting", "rami")]
+    assert gw.prints.job(job)["model_sha256"] == __import__("hashlib").sha256(b"cube(20);").hexdigest()
+    assert printer.sent == [] and printer.stops == []
+
+
+def test_no_print_tool_can_approve_or_stop(printing):
+    _, url, _ = printing
+
+    async def steps(s):
+        return {t.name for t in (await s.list_tools()).tools}
+    names = session(url, headers(TOKENS["olive"], "olive@example", write=True), steps)
+    assert {n for n in names if "print" in n} == {"print_prepare", "print_submit", "print_jobs"}
+    assert not [n for n in names if any(w in n for w in ("approve", "reject", "stop", "pause", "start"))]
+
+
+def test_print_tools_need_the_opt_in_and_pass_on_refusals(printing):
+    gw, url, _ = printing
+    r = call(url, headers(TOKENS["rami"], "rami@example"), "print_prepare", **PART)
+    assert "X-Hestia-Allow-Write" in r["error"] and gw.prints.jobs() == []
+    h = headers(TOKENS["rami"], "rami@example", write=True)
+    assert "no such preset" in call(url, h, "print_prepare", **{**PART, "preset": "hot"})["error"]
+    assert "not 'gcode'" in call(url, h, "print_prepare", **{**PART, "kind": "gcode"})["error"]
+
+
+def test_a_slow_slice_doesnt_stall_everyone_else(printing):
+    gw, url, _ = printing
+    make = gw.prints.slicer.slice
+    gw.prints.slicer.slice = lambda *a: (time.sleep(4), make(*a))[1]
+    done = []
+    t = threading.Thread(target=lambda: done.append(
+        call(url, headers(TOKENS["rami"], "rami@example", write=True), "print_prepare", **PART)))
+    t.start()
+    time.sleep(1.0)
+    t0 = time.monotonic()
+    call(url, headers(TOKENS["olive"], "olive@example"), "get_pv", name="HES:LR:PRINT1:STAT")
+    assert time.monotonic() - t0 < 2 and not done
+    t.join()
+
+
+def test_print_tools_arent_listed_unless_print_jobs_are_on():
+    code = "import sys; sys.path.insert(0, 'mcp'); import hestia_mcp as m; print(len([t for t in m.mcp._tool_manager.list_tools() if 'print' in t.name]))"
+    for flag, n in (("", "0"), ("1", "3")):
+        out = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True,
+                             env={**os.environ, "HESTIA_MCP_PRINT": flag})
+        assert out.stdout.strip() == n, out.stderr
+    assert "HESTIA_MCP_PRINT" not in (REPO / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")

@@ -26,6 +26,7 @@ Usage
     python printer_ioc.py --list-pvs
     python printer_ioc.py --sim                              # synthetic job, no printer/creds
     python printer_ioc.py --sim --sim-idle --sim-speed 20    # wait for a START, and hurry
+    python printer_ioc.py --sim --sim-unplug unplugged       # goes silent while that file exists
     HESTIA_PRINTER_ACCESS_CODE=Ab3dEf python printer_ioc.py --cc2 192.168.8.223
 """
 from __future__ import annotations
@@ -38,7 +39,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from caproto import ChannelType
+from caproto import AlarmSeverity, AlarmStatus, ChannelType
 from caproto.server import PVGroup, pvproperty, run
 
 import print_spool
@@ -49,12 +50,19 @@ AREA = os.environ.get("HESTIA_PRINTER_AREA", "LR")   # printer is in the living 
 INDEX = 1
 DEFAULT_HOST = os.environ.get("HESTIA_PRINTER_HOST", "192.168.8.223")
 POLL_S = 2.0
+SILENT_S = 25.0     # no answer for this long: every reading goes INVALID. Under the 30 s that P15 asks
+                    # for, and over the ~22 s it takes to notice one lost answer and reconnect
 
 
-def _long_string(name: str, doc: str, **kw):
+def _reading(**kw):
+    """Something the printer reports. All of them share one alarm: see the class docstring."""
+    return pvproperty(alarm_group="reading", read_only=True, **kw)
+
+
+def _long_string(name: str, doc: str):
     """CA STRING is capped at 40 chars (a slicer's job name runs past it); a CHAR waveform isn't."""
-    return pvproperty(value="", name=name, dtype=ChannelType.CHAR, max_length=256,
-                      string_encoding="utf-8", read_only=True, doc=doc, **kw)
+    return _reading(value="", name=name, dtype=ChannelType.CHAR, max_length=256,
+                    string_encoding="utf-8", doc=doc)
 
 
 class Printer(PVGroup):
@@ -66,35 +74,39 @@ class Printer(PVGroup):
     is job control, SPD:VAL the speed mode. The loop never writes the command PVs — caproto fires a
     pvproperty putter on internal writes too, so echoing the target into NOZ:VAL would re-command
     the printer every poll; that's what NOZ:TGT (read-only) is for.
+
+    The readings share one alarm on purpose: they come from one status message, so they go INVALID
+    together when the printer stops answering, and keep their last values. The commands and what this
+    IOC says about them (START:*, STOP:*) are apart, so a refused put can't mark a reading.
     """
     # --- reads ---
-    stat   = pvproperty(value="idle", name="STAT", dtype=ChannelType.STRING, read_only=True,
-                        doc="state: one of STATES, or state:<machine>/<sub> for a code not mapped yet")
-    substat = pvproperty(value=0, name="SUBSTAT", read_only=True,
-                         doc="raw CC2 sub_status code (what STAT is derived from; archived)")
-    taskid = pvproperty(value="", name="TASKID", dtype=ChannelType.STRING, read_only=True,
-                        doc="the printer's id for the current job (a new one per start)")
-    prog   = pvproperty(value=0.0, name="PROG", units="%", precision=1, read_only=True)
-    noz_rbv = pvproperty(value=0.0, name="NOZ:RBV", units="degC", precision=1, read_only=True,
-                         doc="measured nozzle temperature")
-    noz_tgt = pvproperty(value=0.0, name="NOZ:TGT", units="degC", precision=1, read_only=True,
-                         doc="active nozzle target the printer is holding")
-    bed_rbv = pvproperty(value=0.0, name="BED:RBV", units="degC", precision=1, read_only=True,
-                         doc="measured bed temperature")
-    bed_tgt = pvproperty(value=0.0, name="BED:TGT", units="degC", precision=1, read_only=True,
-                         doc="active bed target the printer is holding")
-    chamt   = pvproperty(value=0.0, name="CHAMT", units="degC", precision=1, read_only=True)
-    layer   = pvproperty(value=0, name="LAYER", read_only=True)
-    layers  = pvproperty(value=0, name="LAYERS", read_only=True)
-    eta     = pvproperty(value=0, name="ETA", units="s", read_only=True, doc="time remaining")
+    stat   = _reading(value="idle", name="STAT", dtype=ChannelType.STRING,
+                      doc="state: one of STATES, or state:<machine>/<sub> for a code not mapped yet")
+    substat = _reading(value=0, name="SUBSTAT",
+                       doc="raw CC2 sub_status code (what STAT is derived from; archived)")
+    taskid = _reading(value="", name="TASKID", dtype=ChannelType.STRING,
+                      doc="the printer's id for the current job (a new one per start)")
+    prog   = _reading(value=0.0, name="PROG", units="%", precision=1)
+    noz_rbv = _reading(value=0.0, name="NOZ:RBV", units="degC", precision=1,
+                       doc="measured nozzle temperature")
+    noz_tgt = _reading(value=0.0, name="NOZ:TGT", units="degC", precision=1,
+                       doc="active nozzle target the printer is holding")
+    bed_rbv = _reading(value=0.0, name="BED:RBV", units="degC", precision=1,
+                       doc="measured bed temperature")
+    bed_tgt = _reading(value=0.0, name="BED:TGT", units="degC", precision=1,
+                       doc="active bed target the printer is holding")
+    chamt   = _reading(value=0.0, name="CHAMT", units="degC", precision=1)
+    layer   = _reading(value=0, name="LAYER")
+    layers  = _reading(value=0, name="LAYERS")
+    eta     = _reading(value=0, name="ETA", units="s", doc="time remaining")
     job     = _long_string("JOB", "file being printed, full name")
-    spd_rbv = pvproperty(value="", name="SPD:RBV", dtype=ChannelType.STRING, read_only=True,
-                         doc="active print speed mode (silent/balanced/sport/ludicrous)")
-    fan     = pvproperty(value=0.0, name="FAN", units="%", precision=0, read_only=True,
-                         doc="part-cooling fan (ModelFan) duty")
-    fil     = pvproperty(value=0, name="FIL", read_only=True, doc="filament detected (1=present)")
-    alm     = pvproperty(value=0, name="ALM", read_only=True, doc="exception/alarm active (1=yes)")
-    light_rbv = pvproperty(value=0, name="LIGHT:RBV", read_only=True, doc="chamber light on (1)")
+    spd_rbv = _reading(value="", name="SPD:RBV", dtype=ChannelType.STRING,
+                       doc="active print speed mode (silent/balanced/sport/ludicrous)")
+    fan     = _reading(value=0.0, name="FAN", units="%", precision=0,
+                       doc="part-cooling fan (ModelFan) duty")
+    fil     = _reading(value=0, name="FIL", doc="filament detected (1=present)")
+    alm     = _reading(value=0, name="ALM", doc="exception/alarm active (1=yes)")
+    light_rbv = _reading(value=0, name="LIGHT:RBV", doc="chamber light on (1)")
 
     # --- writes (gated behind enable_control; putters no-op-log when control is off/disconnected).
     #     NOT written by the loop — see the class docstring. ---
@@ -120,6 +132,15 @@ class Printer(PVGroup):
     start_msg = pvproperty(value="", name="START:MSG", dtype=ChannelType.STRING, read_only=True,
                            doc="why the last START:VAL was refused; empty if it was sent")
 
+    # Stopping one print, named by its TASKID, so a late command can't stop the print after it (P14).
+    stop_val = pvproperty(value="", name="STOP:VAL", dtype=ChannelType.STRING,
+                          doc="stop the print with this TASKID; nothing happens if it isn't the one "
+                              "running. For a person's tap, through the gateway")
+    stop_rbv = pvproperty(value="", name="STOP:RBV", dtype=ChannelType.STRING, read_only=True,
+                          doc="the last TASKID a stop was sent for (sent, not yet stopped: STAT says that)")
+    stop_msg = pvproperty(value="", name="STOP:MSG", dtype=ChannelType.STRING, read_only=True,
+                          doc="why the last STOP:VAL was refused; empty if it was sent")
+
     # set by the source loop: the live pycentauri printer + whether writes are allowed
     _printer = None
     _control = False
@@ -130,6 +151,26 @@ class Printer(PVGroup):
     # can't reach a real printer whatever the env, the gateway or a stray caput says.
     _spool: Path | None = None
     _starter = None
+    # STOP: likewise what stops the running job, and likewise only the sim sets it for now.
+    _stopper = None
+    # When the printer last answered (monotonic), and whether that's too long ago to believe.
+    _heard: float | None = None
+    _silent = False
+
+    async def heard(self) -> None:
+        """The readings are fresh. Called after they're written, so an old value never looks valid."""
+        self._heard = time.monotonic()
+        if self._silent:
+            self._silent = False
+            await self.alarms["reading"].write(status=AlarmStatus.NO_ALARM, severity=AlarmSeverity.NO_ALARM)
+            print("[printer] answering; readings valid", flush=True)
+
+    async def lost(self) -> None:
+        """The printer isn't answering: keep the last values, and say they aren't live (P15)."""
+        if not self._silent:
+            self._silent = True
+            await self.alarms["reading"].write(status=AlarmStatus.COMM, severity=AlarmSeverity.INVALID_ALARM)
+            print("[printer] no answer from the printer; readings INVALID", flush=True)
 
     async def _require_control(self, what: str):
         """Return the connected printer if writes are allowed, else log why and return None."""
@@ -210,6 +251,8 @@ class Printer(PVGroup):
                 raise print_spool.NotApproved("start isn't built for this printer")
             if self._spool is None:
                 raise print_spool.NotApproved("no spool configured")
+            if self._silent:
+                raise print_spool.NotApproved("the printer isn't answering")
             # last check, at the lowest layer: never over a job, whoever started it (P3)
             if self.stat.value != "idle" or self.job.value:
                 raise print_spool.NotApproved("printer busy")
@@ -223,6 +266,23 @@ class Printer(PVGroup):
         print(f"[printer] START {job}: sent {filename}", flush=True)
         await self.start_msg.write("")
         await self.start_rbv.write(job)
+        return value
+
+    @stop_val.putter
+    async def stop_val(self, instance, value):
+        """Tried even when the readings are INVALID: a printer that has gone quiet may still hear it."""
+        task = str(value).strip()
+        why = ("stop isn't built for this printer" if self._stopper is None else
+               "that print isn't running" if not task or task != self.taskid.value else "")
+        if not why:
+            try:
+                await self._stopper()
+            except Exception as exc:  # noqa: BLE001 (say so, don't raise: the caller reads STOP:MSG)
+                why = f"stop failed: {exc!r}"
+        print(f"[printer] STOP {task!r}: {why or 'sent'}", flush=True)
+        await self.stop_msg.write(why[:39])
+        if not why:
+            await self.stop_rbv.write(task)
         return value
 
 
@@ -301,6 +361,15 @@ async def _push_status(g: Printer, st) -> None:
     await g.fil.write(int(cc.get("filament_detected", 0) or 0))
     await g.alm.write(1 if cc.get("exception_status") else 0)
     await g.light_rbv.write(int((raw.get("LightStatus", {}) or {}).get("SecondLight", 0) or 0))
+    await g.heard()
+
+
+async def watch_silence(group: Printer, limit_s: float = SILENT_S) -> None:
+    """Its own task, because the loop that talks to the printer is the one that hangs when it's gone."""
+    while True:
+        await asyncio.sleep(min(1.0, limit_s / 4))
+        if group._heard is None or time.monotonic() - group._heard > limit_s:
+            await group.lost()
 
 
 async def cc2_loop(group: Printer, host: str, access_code: str, control: bool,
@@ -352,10 +421,18 @@ SIM_LAYERS, SIM_LAYER_S = 200, 1.5
 SIM_PHASES = (("heating", 8, 2, 1405), ("homing", 4, 2, 2801), ("leveling", 6, 2, 2901),
               ("state:2/1066", 4, 2, 1066), ("printing", SIM_LAYERS * SIM_LAYER_S, 2, 2075))
 SIM_NEVER = float("-inf")       # `elapsed` for a printer that hasn't run a job
+# A stopped job: the driver's codes, but the times, and PROG staying where it was, are guesses: nobody
+# has watched the real one stop (§8 Q12).
+SIM_STOP = (("stopping", 3, 2, 2503), ("stopped", 3, 2, 2504))
 
 
-def sim_status(elapsed: float, job: str = SIM_JOB, task: str = "sim-0001", light: int = 1):
-    """A pycentauri-shaped Status for the sim job `elapsed` seconds after it started."""
+def sim_status(elapsed: float, job: str = SIM_JOB, task: str = "sim-0001", light: int = 1,
+               stopped: float | None = None):
+    """A pycentauri-shaped Status for the sim job `elapsed` seconds after it started, or after it was
+    told to stop at `stopped`."""
+    since_stop = None if stopped is None or elapsed < stopped else elapsed - stopped
+    if since_stop is not None:
+        elapsed = stopped
     if elapsed == SIM_NEVER:
         t, machine, sub, printed = 0.0, 1, 0, 0.0
         phases = ()
@@ -371,6 +448,13 @@ def sim_status(elapsed: float, job: str = SIM_JOB, task: str = "sim-0001", light
         t -= dur
         if s == 2075:
             printed = dur
+    if since_stop is not None:
+        machine, sub = 1, 0
+        for _phase, dur, m, s in SIM_STOP:
+            if since_stop < dur:
+                machine, sub = m, s
+                break
+            since_stop -= dur
     running = machine == 2
     layer = min(SIM_LAYERS, int(printed / SIM_LAYER_S))
     remaining = SIM_LAYERS * SIM_LAYER_S - printed if running else 0
@@ -393,41 +477,62 @@ def sim_status(elapsed: float, job: str = SIM_JOB, task: str = "sim-0001", light
     )
 
 
-async def sim_loop(group: Printer, idle: bool = False, speed: float = 1.0) -> None:
+async def sim_loop(group: Printer, idle: bool = False, speed: float = 1.0,
+                   unplug: str | None = None) -> None:
     """One synthetic job through every phase, then idle, so the PVs/GUI/historian run with no printer.
-    `idle` skips that first job. START:VAL prints an approved job from the spool the same way."""
+    `idle` skips that first job. START:VAL prints an approved job from the spool the same way, and
+    STOP:VAL ends one early. While the file `unplug` exists the printer doesn't answer."""
     total = sum(p[1] for p in SIM_PHASES) / speed
     print(f"[printer] SIM mode: {'idle' if idle else f'one fake {SIM_LAYERS}-layer job'} "
           f"(a job takes ~{total:.0f} s; no pycentauri needed).", flush=True)
-    now = {"t0": None if idle else time.monotonic(), "job": SIM_JOB, "n": 1, "light": 1}
+    now = {"t0": None if idle else time.monotonic(), "job": SIM_JOB, "n": 1, "light": 1, "stopped": None}
+
+    def answering() -> bool:
+        return not (unplug and Path(unplug).exists())
+
+    def elapsed() -> float:
+        return SIM_NEVER if now["t0"] is None else (time.monotonic() - now["t0"]) * speed
 
     async def push():
-        t0 = now["t0"]
-        elapsed = SIM_NEVER if t0 is None else (time.monotonic() - t0) * speed
-        await _push_status(group, sim_status(elapsed, now["job"], f"sim-{now['n']:04d}", now["light"]))
+        await _push_status(group, sim_status(elapsed(), now["job"], f"sim-{now['n']:04d}", now["light"],
+                                             now["stopped"]))
+
+    def told() -> None:
+        if not answering():
+            raise ConnectionError("no answer")
 
     async def starter(filename: str, _gcode: bytes):
-        now.update(t0=time.monotonic(), job=filename, n=now["n"] + 1)
+        told()
+        now.update(t0=time.monotonic(), job=filename, n=now["n"] + 1, stopped=None)
         await push()                    # so a second START right behind this one finds it busy
 
+    async def stopper():
+        told()
+        if now["stopped"] is None:
+            now["stopped"] = elapsed()
+
     async def set_light(on: bool):      # reported by the next status, as the real one does
+        told()
         now["light"] = int(on)
 
-    group._starter, group._set_light = starter, set_light
+    group._starter, group._stopper, group._set_light = starter, stopper, set_light
     while True:
-        await push()
+        if answering():
+            await push()
         await asyncio.sleep(max(0.2, POLL_S / speed))
 
 
-def _startup_hook(coro, *args):
+def _startup_hook(group: Printer, silent_s: float, coro, *args):
     async def hook(*_a):
-        asyncio.ensure_future(coro(*args))
+        group._tasks = [asyncio.ensure_future(coro(group, *args)),      # asyncio holds tasks weakly
+                        asyncio.ensure_future(watch_silence(group, silent_s))]
     return hook
 
 
 def main(sim: bool = False, cc2_host: str | None = None, sim_idle: bool = False,
-         sim_speed: float = 1.0) -> None:
+         sim_speed: float = 1.0, sim_unplug: str | None = None) -> None:
     pvdb, group = build()
+    asyncio.run(group.lost())       # until the printer first answers, its readings are only defaults
     spool = os.environ.get("HESTIA_PRINT_SPOOL", "")
     group._spool = Path(spool) if spool else None
     interfaces = os.environ.get("EPICS_CAS_INTF_ADDR_LIST", "").split() or ["127.0.0.1"]
@@ -439,11 +544,13 @@ def main(sim: bool = False, cc2_host: str | None = None, sim_idle: bool = False,
         light = os.environ.get("HESTIA_PRINTER_LIGHT", "").lower() in ("1", "true", "yes", "on")
         allowed = "control" if control else "light only" if light else "read-only"
         source, hook = f"CC2 {cc2_host} ({allowed})", \
-            _startup_hook(cc2_loop, group, cc2_host, code, control, light)
+            _startup_hook(group, SILENT_S, cc2_loop, cc2_host, code, control, light)
     elif sim:
-        source, hook = "SIM (synthetic)", _startup_hook(sim_loop, group, sim_idle, sim_speed)
+        source, hook = "SIM (synthetic)", \
+            _startup_hook(group, SILENT_S / sim_speed, sim_loop, sim_idle, sim_speed, sim_unplug)
     else:
-        source, hook = "SIM (default; pass --cc2 <ip> for the real printer)", _startup_hook(sim_loop, group)
+        source, hook = "SIM (default; pass --cc2 <ip> for the real printer)", \
+            _startup_hook(group, SILENT_S, sim_loop)
     print(f"[printer] serving {len(pvdb)} PVs at {PREFIX}:{AREA}:PRINT{INDEX}:*; "
           f"source={source}; CA interfaces={interfaces}.", flush=True)
     run(pvdb, interfaces=interfaces, startup_hook=hook)
@@ -456,6 +563,8 @@ if __name__ == "__main__":
     ap.add_argument("--sim-idle", action="store_true",
                     help="sim: start with no job running (it waits for a START)")
     ap.add_argument("--sim-speed", type=float, default=1.0, metavar="X", help="sim: run X times faster")
+    ap.add_argument("--sim-unplug", metavar="FILE",
+                    help="sim: the printer stops answering while FILE exists")
     ap.add_argument("--cc2", metavar="HOST", nargs="?", const=DEFAULT_HOST,
                     help=f"talk to a real Centauri Carbon 2 (default {DEFAULT_HOST}; needs "
                          f"HESTIA_PRINTER_ACCESS_CODE)")
@@ -464,6 +573,7 @@ if __name__ == "__main__":
         print("\n".join(pv_table()))
     else:
         try:
-            main(sim=args.sim, cc2_host=args.cc2, sim_idle=args.sim_idle, sim_speed=args.sim_speed)
+            main(sim=args.sim, cc2_host=args.cc2, sim_idle=args.sim_idle, sim_speed=args.sim_speed,
+                 sim_unplug=args.sim_unplug)
         except KeyboardInterrupt:
             pass

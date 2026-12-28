@@ -26,7 +26,7 @@ who the user is in `X-Hestia-User`: a tailscale login, a Discord id, or the pers
     GET  /scenes            scenes the person can see (docs/design/devices-and-scenes.md)
     POST /scene {name}      run one: every step an ordinary write as this person
                             -> verdict ok | partial | failed | refused, with each step's answer
-    POST /print/prepare | submit | approve | reject, GET /print/jobs | cards | picture
+    POST /print/prepare | submit | approve | reject | stop, GET /print/jobs | cards | picture
                             print jobs, SIM ONLY (prints.py, printer-jobs.md); 404 unless
                             HESTIA_PRINT_SIM=1
     GET  /health            operational | partly | not, with reasons                   (R16)
