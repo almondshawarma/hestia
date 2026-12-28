@@ -26,7 +26,10 @@ from test_snapshot import FakeCamera  # noqa: E402
 
 DEV = "HES:LR:PRINT1"
 SCAD = base64.b64encode(b"cube(20);").decode()
-CUBE = {"model": SCAD, "kind": "scad", "preset": "pla-plus-0.20", "name": "cable clip for the desk lamp"}
+CUBE = {"model": SCAD, "kind": "scad", "preset": "pla-plus-0.20", "name": "cable clip for the desk lamp",
+        "tray": 1}
+TRAYS = {1: ("loaded", "PLA+", "#000000"), 2: ("loaded", "PLA Silk", "#F88D36"), 3: ("empty", "", ""),
+         4: ("loaded", "PLA+", "#FFFFFF")}                                # the real ones, 2026-12-28
 
 
 class FakePrinter:
@@ -40,12 +43,18 @@ class FakePrinter:
         self.v = {"STAT": "idle", "JOB": "", "TASKID": "", "ALM": 0, "ETA": 0, "NOZ:RBV": 26.0,
                   "STOP:MSG": "",
                   "START:RBV": "", "START:MSG": "", "FIL": 0}         # FIL 0: idle, as measured
+        self.v["TRAY:ACT"] = 0
+        for n, holds in TRAYS.items():
+            self.load(n, *holds)
         gw._read_now = self.read
         for pv in gw.names:
             if pv.startswith(DEV):
                 gw.chans[pv] = self
         gw.chans[f"{DEV}:STOP:VAL"] = SimpleNamespace(connected=True, write=self.stop)
         self.show()
+
+    def load(self, n, *holds):
+        self.v.update({f"TRAY{n}:{sig}": x for sig, x in zip(("STAT", "MAT", "COLOR"), holds)})
 
     def set(self, **kw):
         self.v.update(kw)
@@ -73,13 +82,14 @@ class FakePrinter:
         job = data[0]
         self.sent.append(job)
         try:
-            filename, _gcode = print_spool.claim(self.spool, job, time.time())
+            ok = print_spool.claim(self.spool, job, time.time())
         except print_spool.NotApproved as exc:
             self.v.update({"START:MSG": str(exc)})
             return
+        self.asked_for = ok.tray
         self.v.update({"START:RBV": job, "START:MSG": ""})
         if self.follows:
-            self.set(STAT="heating", JOB=filename, TASKID=f"task-{len(self.sent)}")
+            self.set(STAT="heating", JOB=ok.filename, TASKID=f"task-{len(self.sent)}")
 
 
 @pytest.fixture
@@ -279,6 +289,72 @@ def test_no_camera_no_start_but_they_can_tap_again(desk, cam):
     assert code == 503 and r["state"] == "waiting" and printer.sent == []
     gw.cameras[DEV] = url
     assert approve(port, "olive", job)[1]["verdict"] == "confirmed"
+
+
+# --- P2: the tray, named and checked ------------------------------------------------------------------------
+def test_the_start_names_the_tray_that_was_approved(desk):
+    _, port, d, printer = desk
+    code, r = step(port, "rami", "prepare", {**CUBE, "tray": 4})
+    assert code == 200 and (r["tray"], r["tray_color"], r["material"]) == (4, "#FFFFFF", "PLA+")
+    assert step(port, "rami", "submit", {"job": r["job"], "recommendation": "Clear."})[0] == 200
+    assert approve(port, "cora", r["job"])[1]["verdict"] == "confirmed" and printer.asked_for == 4
+
+
+@pytest.mark.parametrize("change,why", [
+    ({"tray": None}, "more than one tray holds PLA+: say which"),         # black or white? not ours to pick
+    ({"tray": 2}, "tray 2 doesn't hold PLA+"),                            # PLA Silk is type "PLA" too
+    ({"tray": 3}, "tray 3 doesn't hold PLA+"), ({"tray": 5}, "from 1 to 4"), ({"tray": "1"}, "from 1 to 4"),
+    ({"tray": True}, "from 1 to 4"),
+    ({"tray": None, "preset": "petg-0.20"}, "no tray holds PETG. Loaded: tray 1: PLA+ #000000; tray 2"),
+])
+def test_a_tray_that_doesnt_fit_is_refused_before_slicing(desk, change, why):
+    _, port, d, _ = desk
+    d.slicer.slice = lambda *a: pytest.fail("sliced")
+    code, r = step(port, "rami", "prepare", {**CUBE, **change})
+    assert code == 409 and why in r["error"] and d.jobs() == []
+
+
+def test_the_only_tray_that_fits_needs_no_naming(desk):
+    _, port, _, printer = desk
+    printer.load(4, "empty", "", "")
+    code, r = step(port, "rami", "prepare", {k: v for k, v in CUBE.items() if k != "tray"})
+    assert code == 200 and r["tray"] == 1
+
+
+@pytest.mark.parametrize("holds,why", [
+    (("empty", "", ""), "tray 1 doesn't hold PLA+"), (("loaded", "PETG", "#000000"), "doesn't hold PLA+"),
+    (("loaded", "PLA+", "#FF0000"), "is #FF0000 now"), ((None, None, None), "isn't saying")])
+def test_a_spool_swapped_before_the_tap_stops_the_start(desk, holds, why):
+    _, port, d, printer = desk
+    job = waiting(port)
+    printer.load(1, *holds)
+    code, r = approve(port, "olive", job)
+    assert code == 409 and why in r["error"] and r["state"] == "waiting" and printer.sent == []
+
+
+def test_the_wrong_tray_is_said_once_and_never_acted_on(desk):
+    _, _, d, printer = desk
+    job = printing(desk)
+    printer.v["TRAY:ACT"] = 4                                             # still the last job's, before layer 1
+    d.watch()
+    assert d.pictures(job) == []
+    printer.set(LAYER=1)
+    for _ in range(3):
+        d.watch()
+    assert milestones(d, job) == ["wrong tray"]
+    (u,) = d.updates()
+    assert (u["tray"], u["tray_in_use"]) == (1, 4) and printer.stops == []                # P4
+
+
+@pytest.mark.parametrize("active,second", [(1, "#FFFFFF"), (4, "#000000"), (None, "#FFFFFF"), (0, "#FFFFFF")])
+def test_the_right_filament_or_no_answer_isnt_a_wrong_tray(desk, active, second):
+    """Tray 4 with the same black PLA+ is the printer's own auto-refill, and that's fine."""
+    _, _, d, printer = desk
+    job = printing(desk, LAYER=1)
+    printer.v["TRAY:ACT"] = active
+    printer.load(4, "loaded", "PLA+", second)
+    d.watch()
+    assert d.pictures(job) == []
 
 
 # --- check 4: only G-code the house made ------------------------------------------------------------------
@@ -539,7 +615,7 @@ def test_the_last_jobs_numbers_dont_trigger_one(desk):
     _, _, d, printer = desk
     job = printing(desk, STAT="heating", LAYER=339, PROG=100)
     d.watch()
-    printer.set(STAT="state:2/1066")
+    printer.set(STAT="preparing")
     d.watch()
     assert d.pictures(job) == []
 
@@ -647,10 +723,18 @@ def test_the_card_shows_the_facts_and_labels_the_opinion(desk):
     job = waiting(port)
     e = pc.describe_job({**d.job(job), "recommendation": "**APPROVED** @everyone " + "x" * 2000})
     fields = {f.name: f.value for f in e.fields}
+    assert fields["From"] == "tray 1, set up as PLA+, black"
     assert fields["Takes"] == "19 min" and "PLA+" in fields["Uses"] and e.image.url == "attachment://bed.jpg"
     assert fields["The slicer warns"] == "floating cantilever"
     assert "**APPROVED**" not in fields["Claude's recommendation"]
     assert len(fields["Claude's recommendation"]) <= 900
+
+
+@pytest.mark.parametrize("color,word", [
+    ("#000000", "black"), ("#FFFFFF", "white"), ("#F88D36", "orange"), ("#FFF242", "yellow"),
+    ("", "color not set"), (None, "color not set"), ("#12", "color not set")])
+def test_a_trays_color_in_a_word(color, word):
+    assert card_module().color_word(color) == word
 
 
 @pytest.mark.parametrize("approve_,answer,decided,mark", [
@@ -749,6 +833,8 @@ UPDATE = {"job": "abcd1234", "n": 1, "name": "clip`s", "milestones": "first laye
     ({"n": 2, "milestones": "10 %, 50 %"}, b"jpeg", "**Halfway**", False),
     ({"error": "camera offline"}, b"jpeg", "No picture: camera offline", True),
     ({}, None, "No picture: it couldn't be fetched", True),
+    ({"milestones": "wrong tray", "tray": 1, "tray_in_use": 4}, b"jpeg",
+     "approved for tray 1, and the printer is using tray 4", True),
 ])
 def test_each_picture_is_posted_once_with_stop_under_it(change, img, says, pinged):
     pc, sent, posted = card_module(), [], set()
@@ -866,7 +952,7 @@ def test_the_whole_path_against_the_sim_ioc(live, cam):
         code, r = approve(port, "dev", job)
         assert code == 200 and r["verdict"] == "confirmed", r
         assert d._read("JOB") == f"hestia-{job}-cable-clip-for-the-desk-lamp.gcode"         # whole: it's over 40 with the prefix
-        assert d._read("STAT") in ("heating", "homing", "leveling", "printing", "state:2/1066")
+        assert d._read("STAT") in ("heating", "homing", "leveling", "printing", "preparing")
 
         code, r = approve(port, "dev", other)                             # the printer is ours now, and busy
         assert code == 409 and r["state"] in ("waiting", "stale")
@@ -878,6 +964,7 @@ def test_the_whole_path_against_the_sim_ioc(live, cam):
             time.sleep(0.1)
         assert milestones(d, job) == ["first layer", "10 %", "50 %"]
         assert all(p["error"] is None and d.picture(job, str(p["n"])) for p in d.pictures(job))
+        assert d._read("TRAY:ACT") == 0                                   # finished: pulled back out
         assert d.pictures(job)[0]["layer"] < 10 and d.updates() == []
         assert (d._read("STAT"), d._read("PROG"), d._read("JOB"), d._read("FIL")) == ("idle", 100.0, "", 0)
     finally:
@@ -903,6 +990,7 @@ def test_stop_and_silence_against_the_sim_ioc(live, cam):
         job = waiting(port, "rami")
         task = approve(port, "rami", job)[1]["task_id"]
         until(lambda: d._read("STAT") == "printing")
+        until(lambda: d._read("TRAY:ACT") == 1)
 
         gw.chans[f"{DEV}:STOP:VAL"].write(["sim-9999"], wait=True, timeout=5)     # not this print
         assert d._read("STOP:MSG") == "that print isn't running" and d._read("STAT") == "printing"
@@ -917,7 +1005,8 @@ def test_stop_and_silence_against_the_sim_ioc(live, cam):
 
         r = tap_stop(port, "cora", task)[1]
         assert r["verdict"] == "confirmed", r
-        assert d.job(job)["state"] == "stopped" and 0 < d._read("PROG") < 100
+        assert d.job(job)["state"] == "stopped" and d._read("PROG") == 0     # as measured
+        assert d._read("FIL") == 1 and d._read("TRAY:ACT") == 1           # left in the head
         assert d.not_ready() is None
     finally:
         UNPLUG.unlink(missing_ok=True)

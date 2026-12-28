@@ -20,8 +20,9 @@ It can't report the server itself going down, because it runs there too.
 ## Saying when a print ends
 
 With `HESTIA_PRINT_JOBS` set (the compose file sets `HES:LR:PRINT1`), the bot posts once when a job
-ends: its name, progress, layer, how long it took, and a picture of the bed (`print_jobs.py`). The
-printer never reports "complete", so the end is running → not running, held for 10 s.
+ends: its name, how far it got, how long it took, and a picture of the bed (`print_jobs.py`). The
+printer's "complete" lasts under 0.1 s, too short to see, so the end is running → not running, held
+for 10 s.
 
 A reading whose severity is INVALID (the device isn't answering, so it's only the last value) is skipped:
 no rule fires or clears on it.

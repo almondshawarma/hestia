@@ -2,7 +2,7 @@
 """Hestia MCP: the apartment's PVs as tools for an LLM, acting as ONE person per request.
 
 Tools: list_pvs, describe, get_pv, get_history (from InfluxDB), set_pv, tv_screenshot, snapshot,
-list_scenes, run_scene; and print_prepare, print_submit, print_jobs where HESTIA_MCP_PRINT=1 (a
+printer_status, list_scenes, run_scene; and print_prepare, print_submit, print_jobs where HESTIA_MCP_PRINT=1 (a
 gateway with print jobs on: the simulated printer only, for now). Every read and write goes
 through the write gateway (gateway/) under the person's own token, so the model sees and controls
 exactly what that person could from the web or Discord: the same policy, pacing, readback and
@@ -109,7 +109,8 @@ def describe() -> str:
             "(read the :MAX PVs first; this fan's timer stops at 6), TEMP its own thermometer. Turning a "
             "fan on remotely also starts its off timer (a safe state that doesn't need Hestia); a remote "
             "write can't cancel it, only the fan's button can. The printer: LIGHT:VAL is its chamber light "
-            "(0/1; its camera sees little without it), the only thing on it you can write. STAT says whether a device is "
+            "(0/1; its camera sees little without it), the only thing on it you can write. For everything about it at once, "
+            "what's in its four filament trays included, use printer_status. STAT says whether a device is "
             "reachable. severity 3 (INVALID) means the device isn't answering: the value is only its last "
             "one, so don't report it as current. You act as one person: you see and control their areas only. A write answers "
             "confirmed (with the readback), unconfirmed, sent, refused or error; only `confirmed` "
@@ -237,17 +238,63 @@ def snapshot(ctx: Context, device: str = "HES:LR:PRINT1") -> list | dict:
     return _picture(device, img, meta)
 
 
+PRINTER_SIGNALS = ("STAT", "SUBSTAT", "JOB", "TASKID", "PROG", "LAYER", "LAYERS", "ETA", "NOZ:RBV", "NOZ:TGT",
+                   "BED:RBV", "BED:TGT", "CHAMT", "FAN", "SPD:RBV", "FIL", "ALM", "LIGHT:RBV", "TRAY:ACT",
+                   *(f"TRAY{n}:{sig}" for n in range(1, 5) for sig in ("STAT", "MAT", "COLOR")))
+
+
+@mcp.tool()
+async def printer_status(ctx: Context, device: str = "HES:LR:PRINT1") -> dict:
+    """Everything the 3D printer reports, in one call: what it's doing, the job, progress, temperatures,
+    the light, and what's in each filament tray (numbered 1-4 as on its screen).
+
+    `answering` false means the printer has gone quiet (off, or off the network): every value is only
+    its last one, so say that instead of reporting it as current. `trays` null means it isn't saying
+    what's loaded. A tray's material and color are what a person set on the printer, not something it
+    measured; `in use` means that filament is in the head. Names matter: PLA+ and PLA Silk aren't the
+    same. `state_code` is the printer's own number, for a state with no word yet (state:<m>/<s>)."""
+    from anyio import to_thread
+    token, via, _ = who(ctx)
+    names = [f"{device}:{s}" for s in PRINTER_SIGNALS]
+    try:
+        got = (await to_thread.run_sync(lambda: GW.pvs(token, names, via=via))).get("pvs", {})
+    except GatewayDown:
+        return DOWN
+    if f"{device}:STAT" not in got:
+        return {"device": device, "error": "not a printer you can see"}
+
+    def live(sig: str) -> bool:
+        e = got.get(f"{device}:{sig}") or {}
+        return bool(e.get("connected")) and (e.get("severity") or 0) < 3
+
+    v = {s: (got.get(f"{device}:{s}") or {}).get("value") for s in PRINTER_SIGNALS}
+    return {
+        "device": device, "answering": live("STAT"), "state": v["STAT"], "state_code": v["SUBSTAT"],
+        "job": v["JOB"] or None, "task_id": v["TASKID"] or None, "progress_percent": v["PROG"],
+        "layer": v["LAYER"], "layers": v["LAYERS"] or None, "seconds_left": v["ETA"],
+        "nozzle_c": {"now": v["NOZ:RBV"], "target": v["NOZ:TGT"]},
+        "bed_c": {"now": v["BED:RBV"], "target": v["BED:TGT"]}, "chamber_c": v["CHAMT"],
+        "fan_percent": v["FAN"], "speed": v["SPD:RBV"], "light_on": bool(v["LIGHT:RBV"]),
+        "filament_in_head": bool(v["FIL"]), "fault": bool(v["ALM"]),
+        "tray_in_use": (v["TRAY:ACT"] or None) if live("TRAY:ACT") else None,
+        "trays": [{"tray": n, "state": v[f"TRAY{n}:STAT"], "material": v[f"TRAY{n}:MAT"] or None,
+                   "color": v[f"TRAY{n}:COLOR"] or None} for n in range(1, 5)] if live("TRAY1:STAT") else None}
+
+
 # --- printing (docs/design/printer-jobs.md). No approve and no stop here, and the gateway would refuse
 # them from this front-end anyway: those are a person's tap on Discord. ---
-async def print_prepare(ctx: Context, model: str, kind: str, preset: str, name: str) -> list | dict:
+async def print_prepare(ctx: Context, model: str, kind: str, preset: str, name: str,
+                        tray: int | None = None) -> list | dict:
     """Get a 3D print ready: slice a model and take a fresh picture of the printer's bed. Starts
     nothing. `kind` is "scad" (preferred: `model` is OpenSCAD source, in mm, one part sitting flat on
     z=0, no larger than 256 mm each way) or "stl" (`model` is the file in base64). `preset` picks the
-    material and settings: print_jobs lists them. `name` is a short name for the part.
+    material and settings: print_jobs lists them, and what's in the printer's trays. `name` is a short
+    name for the part. `tray` (1-4) is the one to print from. Leave it out if only one holds that
+    material; if several do, ask the person which color they want instead of choosing for them.
 
     Usually takes seconds, at most 6 minutes; if your client gives up first, look in print_jobs. Look
     hard at the picture that comes back: is the bed empty, the plate on, the last part gone? Then tell
-    the person the time, the grams, the material it needs, any slicer warnings and what you see. If
+    the person the time, the grams, the tray with its material and color, any slicer warnings and what you see. If
     they want it, call print_submit within 30 minutes of the picture."""
     from anyio import to_thread
     token, via, may_write = who(ctx)
@@ -255,7 +302,7 @@ async def print_prepare(ctx: Context, model: str, kind: str, preset: str, name: 
         return NOT_ALLOWED
     if kind != "stl":       # text; the gateway refuses the kinds it doesn't take, by name
         model = base64.b64encode(model.encode()).decode()
-    body = {"model": model, "kind": kind, "preset": preset, "name": name}
+    body = {"model": model, "kind": kind, "preset": preset, "name": name, "tray": tray}
     try:        # in a thread: FastMCP runs a plain function on the event loop, stalling everyone's calls
         r = await to_thread.run_sync(lambda: GW.print_step(token, "prepare", body, via))
         img = await to_thread.run_sync(lambda: GW.print_picture(r["job"], token, via)) if r.get("ok") else None
@@ -296,8 +343,8 @@ async def print_submit(ctx: Context, job: str, recommendation: str) -> dict:
 
 async def print_jobs(ctx: Context) -> dict:
     """The house's recent print jobs and their state (prepared, waiting for approval, started,
-    stopped, expired, stale, rejected...), whether the printer is ready, and the presets
-    print_prepare takes. "started" means the printer confirmed the start, not that the print is done:
+    stopped, expired, stale, rejected...), whether the printer is ready, what's in its trays, and the
+    presets print_prepare takes. "started" means the printer confirmed the start, not that the print is done:
     read HES:LR:PRINT1:STAT and PROG for that."""
     from anyio import to_thread
     token, via, _ = who(ctx)
@@ -305,7 +352,8 @@ async def print_jobs(ctx: Context) -> dict:
         r = await to_thread.run_sync(lambda: GW.print_jobs(token, via=via))
     except GatewayDown:
         return DOWN
-    keep = ("id", "name", "state", "reason", "requester", "decided_by", "preset", "material", "seconds",
+    keep = ("id", "name", "state", "reason", "requester", "decided_by", "preset", "material", "tray",
+            "tray_color", "seconds",
             "grams", "layers", "warnings", "created", "expires", "pictures")
     return {**r, "jobs": [{k: j.get(k) for k in keep} for j in r["jobs"]]} if "jobs" in r else r
 

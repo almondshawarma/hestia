@@ -29,7 +29,8 @@ useful when the gateway is down. It has no Channel Access client of its own.
   `BRT:VAL` is a 1–100 slider that writes once on release (not on every step of a drag: the gateway
   rate-limits each person), and fan `SPD:VAL` / `TMR:VAL` are buttons 1..the device's own `SPD:MAX`
   / `TMR:MAX`, with no timer "cancel" (only the fan's button may cancel it, design D9). **Every control shows the readback, never its own command**, and a readback whose IOC
-  says INVALID shows "—" instead of a stale 0. MINOR (last-known) values are tinted amber.
+  says INVALID shows "—" instead of a stale 0. A reading that is INVALID says "was" and its last value, and
+  a card whose `STAT` is INVALID says "no answer". A printer's trays are one row each. MINOR (last-known) values are tinted amber.
   "Recent commands" shows the log; hover a row for the reason. Owners get a "watcher" link in the nav.
 - **Pictures.** A card whose device has a screen or a camera (the TV, the printer) gets a
   `SCREEN`/`CAM` bar with a button that takes one fresh picture and shows it in the card (click it

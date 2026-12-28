@@ -273,7 +273,7 @@ def printing(remote, tmp_path):
     cam.close()
 
 
-PART = {"model": "cube(20);", "kind": "scad", "preset": "pla-0.20", "name": "clip"}
+PART = {"model": "cube(20);", "kind": "scad", "preset": "pla-plus-0.20", "name": "clip", "tray": 1}
 
 
 def test_a_claude_can_prepare_and_ask_but_nothing_starts(printing):
@@ -288,6 +288,7 @@ def test_a_claude_can_prepare_and_ask_but_nothing_starts(printing):
         return listed, got, job, json.loads(asked.content[0].text), after
     listed, got, job, asked, after = session(url, headers(TOKENS["rami"], "rami@example", write=True), steps)
     assert listed["presets"]["pla-0.20"] == "PLA" and listed["printer"] == "ready" and listed["jobs"] == []
+    assert listed["trays"][3] == {"tray": 4, "state": "loaded", "material": "PLA+", "color": "#FFFFFF"}
     assert [c.type for c in got.content] == ["text", "image"] and got.content[1].mimeType == "image/jpeg"
     assert asked["ok"] and "can't pause or stop" in asked["next"] and "about 2 min in (10 %)" in asked["next"]
     assert [(j["id"], j["state"], j["requester"]) for j in after["jobs"]] == [(job, "waiting", "rami")]
@@ -301,7 +302,8 @@ def test_no_print_tool_can_approve_or_stop(printing):
     async def steps(s):
         return {t.name for t in (await s.list_tools()).tools}
     names = session(url, headers(TOKENS["olive"], "olive@example", write=True), steps)
-    assert {n for n in names if "print" in n} == {"print_prepare", "print_submit", "print_jobs"}
+    assert {n for n in names if "print" in n} == {"print_prepare", "print_submit", "print_jobs",
+                                                  "printer_status"}
     assert not [n for n in names if any(w in n for w in ("approve", "reject", "stop", "pause", "start"))]
 
 
@@ -331,8 +333,35 @@ def test_a_slow_slice_doesnt_stall_everyone_else(printing):
 
 def test_print_tools_arent_listed_unless_print_jobs_are_on():
     code = "import sys; sys.path.insert(0, 'mcp'); import hestia_mcp as m; print(len([t for t in m.mcp._tool_manager.list_tools() if 'print' in t.name]))"
-    for flag, n in (("", "0"), ("1", "3")):
+    for flag, n in (("", "1"), ("1", "4")):     # printer_status only reads
         out = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True,
                              env={**os.environ, "HESTIA_MCP_PRINT": flag})
         assert out.stdout.strip() == n, out.stderr
     assert "HESTIA_MCP_PRINT" not in (REPO / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
+
+
+def test_printer_status_is_the_whole_printer_in_one_call(remote):
+    gw, url = remote
+    dev, h = "HES:LR:PRINT1", headers(TOKENS["rami"], "rami@example")
+
+    def show(severity=0, tray_severity=0, **v):
+        got = {"STAT": "printing", "SUBSTAT": 2075, "JOB": "cube.gcode", "PROG": 40.0, "LIGHT:RBV": 1,
+               "TRAY:ACT": 4, "TRAY4:STAT": "in use", "TRAY4:MAT": "PLA+", "TRAY4:COLOR": "#FFFFFF",
+               "TRAY1:STAT": "loaded", "TRAY3:STAT": "empty", "TRAY3:MAT": "", **v}
+        for sig, value in got.items():
+            gw.cache[f"{dev}:{sig}"] = {"value": value, "units": "", "connected": True, "ts": time.time(),
+                                        "severity": tray_severity if sig.startswith("TRAY") else severity}
+    show()
+    r = call(url, h, "printer_status")
+    assert (r["answering"], r["state"], r["state_code"], r["progress_percent"], r["light_on"]) == (
+        True, "printing", 2075, 40.0, True)
+    assert r["tray_in_use"] == 4 and r["trays"][3] == {"tray": 4, "state": "in use", "material": "PLA+",
+                                                       "color": "#FFFFFF"}
+    assert r["trays"][2]["material"] is None
+    show(tray_severity=3)                                   # the trays alone went unanswered
+    r = call(url, h, "printer_status")
+    assert r["answering"] is True and r["trays"] is None and r["tray_in_use"] is None
+    show(severity=3, tray_severity=3)                       # switched off: last values, and says so
+    r = call(url, h, "printer_status")
+    assert r["answering"] is False and r["state"] == "printing"
+    assert "not a printer you can see" in call(url, h, "printer_status", device="HES:RMB:PRINT9")["error"]
