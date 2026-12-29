@@ -9,6 +9,7 @@ import threading
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -207,6 +208,54 @@ def test_a_ping_names_one_person_and_can_only_ping_them(image):
     payload = json.loads(body if image is None else body.split(b"\r\n\r\n")[1].split(b"\r\n")[0])
     assert payload["content"] == "<@200>" and payload["allowed_mentions"] == {"users": ["200"]}
     assert "content" not in json.loads(message_body("T", "M", "info", None)[0])
+
+
+@pytest.fixture
+def discord(monkeypatch):
+    """Every post to Discord, as (channel, title); the channels in `.down` refuse."""
+    class Posts(list):
+        down: set = set()
+    posts = Posts()
+
+    def urlopen(req, timeout):
+        channel = req.full_url.split("/channels/")[1].split("/")[0]
+        if channel in posts.down:
+            raise OSError("404")
+        body = req.data if b"payload_json" not in req.data else req.data.split(b"\r\n\r\n")[1].split(b"\r\n")[0]
+        posts.append((channel, json.loads(body)["embeds"][0]["title"]))
+        return SimpleNamespace(close=lambda: None)
+    monkeypatch.setattr(alarm_bot.urllib.request, "urlopen", urlopen)
+    for k, v in {"HESTIA_DISCORD_WEBHOOK": "", "HESTIA_DISCORD_TOKEN": "t", "HESTIA_ALERTS_CHANNEL_ID": "1",
+                 "HESTIA_PRINT_CARDS_CHANNEL_ID": "2"}.items():
+        monkeypatch.setenv(k, v)
+    return posts
+
+
+def endings():
+    """The channels as main() sets them up, then one alarm and one finished print."""
+    alerts = alarm_bot.make_notifier(False)
+    prints = alarm_bot.make_print_notifier(alerts, False)
+    alerts.send("printer-exception", "Printer reported an exception.", "critical")
+    w = JobWatch(DEV)
+    for t in range(9000, END + 60, 3):
+        tell_job_ends([w], dict(zip(w.pvs, real(t))).__getitem__, t, prints, FakeGateway((JPEG, {})))
+
+
+def test_a_print_that_ends_goes_where_the_cards_are_and_alarms_dont(discord):
+    endings()
+    assert discord == [("1", "printer-exception"), ("2", "Print finished")]
+
+
+def test_without_a_prints_channel_it_goes_to_the_alarms(discord, monkeypatch):
+    monkeypatch.setenv("HESTIA_PRINT_CARDS_CHANNEL_ID", "")
+    endings()
+    assert discord == [("1", "printer-exception"), ("1", "Print finished")]
+
+
+def test_a_prints_channel_that_refuses_doesnt_lose_the_message(discord):
+    discord.down = {"2"}
+    endings()
+    assert discord == [("1", "printer-exception"), ("1", "Print finished")]
 
 
 def test_an_unreadable_pv_skips_the_poll():

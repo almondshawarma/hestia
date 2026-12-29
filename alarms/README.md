@@ -22,7 +22,8 @@ It can't report the server itself going down, because it runs there too.
 With `HESTIA_PRINT_JOBS` set (the compose file sets `HES:LR:PRINT1`), the bot posts once when a job
 ends: its name, how far it got, how long it took, and a picture of the bed (`print_jobs.py`). The
 printer's "complete" lasts under 0.1 s, too short to see, so the end is running → not running, held
-for 10 s.
+for 10 s. It goes to the channel with the print cards (`HESTIA_PRINT_CARDS_CHANNEL_ID`), or to the alarm
+channel if that isn't set or refuses the post. A printer fault is an alarm of its own, and stays there.
 
 A reading whose severity is INVALID (the device isn't answering, so it's only the last value) is skipped:
 no rule fires or clears on it.
