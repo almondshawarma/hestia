@@ -1,6 +1,6 @@
 ---
 name: house
-description: Find, borrow, return and log the house's shared electronics parts and tools (the `part-db` tools), look things up in the house's shared manuals (the `house` tools), and check what's there before anyone buys something. Use whenever someone is building, fixing or planning something ("what do I need for", "do we have a", "where is the", "can this take 5 V", "how much torque", "what does this setting do", "how do I change the"), is about to buy a part or a tool, borrows or returns something ("I'm taking the", "I'm done with the"), adds something of their own, or wants to move, count, flag or delete a part. Also when they want a light, fan or other device in the house changed (`hestia`, if it's connected).
+description: Find, borrow, return and log the house's shared electronics parts and tools (the `part-db` tools), look things up in the house's shared manuals (the `house` tools), and check what's there before anyone buys something. Use whenever someone is building, fixing or planning something ("what do I need for", "do we have a", "where is the", "can this take 5 V", "how much torque", "what does this setting do", "how do I change the"), is about to buy a part or a tool, borrows or returns something ("I'm taking the", "I'm done with the"), adds something of their own, or wants to move, count, flag or delete a part. Also when they ask where a house web page is, or want a book, or to open, upload or share a document. Also when they want a light, fan or other device in the house changed (`hestia`, if it's connected).
 ---
 
 # House
@@ -11,6 +11,24 @@ part. If a tool refuses, say why and stop. Don't look for another way.
 If the `part-db` tools are missing or fail, say so. Don't fill the gap from memory. The usual causes are Tailscale
 being off or an expired token. If only the `house` tools are missing, that person hasn't added their house token yet
 (step 6 of the setup page). Parts still work.
+
+## Pages they can open themselves
+
+| For | Address |
+|---|---|
+| Lights, fans, TVs (Hestia) | `https://${user_config.host}:9097` |
+| Parts and tools (Part-DB) | `https://${user_config.host}:9443` |
+| Borrow and bring back, from a phone | `https://${user_config.host}:9443/intake/borrow` |
+| Documents (Paperless) | `https://${user_config.host}:9101` |
+| Books, to read or download (Calibre) | `https://${user_config.host}:9102` |
+
+Give the full address when they ask where something is, want to browse, or your tools can't do it. They need Tailscale
+on, and each page has its own login, apart from Hestia. If a page won't open, Tailscale is the first thing to check.
+
+- **Books:** your tools don't search books yet. Send them to Calibre, and don't guess whether a book is there.
+- **Their own documents:** they upload in Paperless, not through you. An upload is seen only by them and the house admin.
+  Adding the tag `household` shares it with everyone in the house, and with everyone's Claude. Say that before they add it.
+- **Forgot a password:** the house admin sets a new one.
 
 ## Before suggesting a purchase
 

@@ -1,7 +1,7 @@
 # The `house` plugin
 
 Lets your own Claude find, borrow and log the house's parts and tools, and look things up in the shared manuals. Every
-change is saved under your name.
+change is saved under your name. It also knows the addresses of the house's web pages, so you can ask it for them.
 
 **You need:** a computer with [Claude Code](https://code.claude.com/docs/en/overview) and Tailscale on it, both signed
 in as you. The house admin sends you the server name and makes your Part-DB account.
@@ -46,6 +46,21 @@ Then type `/plugin configure house@hestia` again and paste it under **Your house
 
 **7. Try it.** Start Claude again and ask: *"What tools do we have in the house?"* and *"Which manuals are shared?"*
 
+## The pages, without Claude
+
+All of these need Tailscale on. The house admin gives you a name and a temporary password for each, apart from Hestia,
+which knows you from Tailscale. Change the temporary ones the first time you sign in.
+
+| Page | Address | What it's for |
+|---|---|---|
+| Hestia | `https://<server name>:9097` | Lights, fans and TVs |
+| Part-DB | `https://<server name>:9443` | Parts and tools |
+| Paperless | `https://<server name>:9101` | Shared documents, and your own |
+| Calibre | `https://<server name>:9102` | Books to read or download |
+
+**In Paperless,** only you and the house admin see what you upload. Add the tag `household` to share it with the whole
+house, including everyone's Claude.
+
 ## Borrow from your phone, without Claude
 
 1. Open `https://<server name>:9443/intake/borrow` with Tailscale on.
@@ -73,7 +88,7 @@ computer has to stay awake. The normal chat in the Claude app can't reach the ho
 
 | What you see | Try |
 |---|---|
-| Part-DB doesn't open | Turn Tailscale on, on that device |
+| A page doesn't open | Turn Tailscale on, on that device |
 | `part-db` says it failed or needs authentication | The token is wrong or expired. Make a new one and repeat step 4 |
 | `part-db` isn't there at all | Step 4 isn't done yet, or Claude needs a restart |
 | `house` fails or says "unauthorized" | The house token is wrong, or the admin hasn't added its hash yet. Tailscale must be signed in as you |

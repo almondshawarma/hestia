@@ -1,7 +1,7 @@
 {
   "name": "house",
-  "version": "1.1.0",
-  "description": "Let your own Claude find, borrow and log the house's parts and tools, and read the shared manuals.",
+  "version": "1.2.0",
+  "description": "Let your own Claude find, borrow and log the house's parts and tools, read the shared manuals, and point you to the house's web pages.",
   "author": { "name": "Aman Sharma" },
   "license": "MIT",
   "userConfig": {
