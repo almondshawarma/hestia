@@ -35,7 +35,15 @@ Paste the token there. Not into the chat.
 
 **6. Try it.** Start Claude again and ask: *"What tools do we have in the house?"*
 
-**From your phone:** start Claude on your computer, type `/remote-control`, and open the session in the Claude app. The
+## Borrow from your phone, without Claude
+
+1. Open `https://<server name>:9443/intake/borrow` with Tailscale on.
+2. Sign in with your Part-DB name and password, and tick "Remember me".
+3. Add it to your Home Screen from the browser's share menu, and it opens like an app.
+
+Search, press **Borrow this**, and press **Bring it back** when you're done. Your Claude sees the same loans.
+
+**Claude from your phone:** start Claude on your computer, type `/remote-control`, and open the session in the Claude app. The
 computer has to stay awake. The normal chat in the Claude app can't reach the house.
 
 ## Good to know
