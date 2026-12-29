@@ -39,7 +39,7 @@ from access import UNKNOWN, Person, may_print
 
 TTL_S = 30 * 60             # an approval is for a bed picture at most this old
 START_TIMEOUT_S = 30.0      # T_START, from when the start command went. Measured: 1.6 s at most (Q3)
-SEND_TIMEOUT_S = 720.0      # the IOC's upload (UPLOAD_S), its 20 s of blinking and its last checks. With
+SEND_TIMEOUT_S = 240.0      # the IOC's upload (UPLOAD_S), its 20 s of blinking and its last checks. With
                             # T_START it fits the bot's wait (START_S), and that fits Discord's 15 min
 CLAIM_S = 60.0              # how long the IOC has to claim an approval
 STOP_TIMEOUT_S = 60.0       # T_STOP. Measured: 11 s at most (Q12). With the put, inside the bot's 90 s wait

@@ -19,7 +19,7 @@ from urllib.parse import quote, urlparse
 
 CONNECT_S = 1.5        # "control unavailable" must show within 2 s (design R11)
 ANSWER_S = 90.0        # a switch write can wait out a queue of others, 3 s apart, plus its readback
-START_S = 800.0        # approving a print waits for its upload, the light's warning and the printer's word
+START_S = 300.0        # approving a print waits for its upload, the light's warning and the printer's word
 SLICE_S = 360.0        # preparing a print waits for the slicer (at most 330 s), then a bed picture
 
 

@@ -27,7 +27,8 @@ started and stopped from the server with no tap. **The start has to name the tra
 "can't approve by itself" is pass/fail (§4), the light blinks before a remote start (§5), and T_START is
 30 s counted from when the upload is done (Q3). This document is now the baseline: change it by PR.
 **Built after the gate, 2026-12-28:** the real start and Stop, tested against a stand-in for the printer and
-**not yet on the printer itself**. Each has its own switch, all off (§8, "Switching it on").
+**used on the real printer the same evening**: a Stop, then a cube from one prompt to the finished message
+(§8, "Switching it on", has the results and what's left).
 **Built after the session, 2026-12-28, and deployed the same day:** what's in each tray, as PVs, on the
 dashboard and in the MCP; a word for every state seen; and, for the sim's print jobs only, a named tray
 that is checked before slicing, at the tap and by the IOC (P2).
@@ -228,10 +229,10 @@ pause: a paused printer turns its nozzle off after 5 min but keeps the bed hot (
 | Approval | bypassed or replayed | a print nobody approved | model loop; a stray `caput` from a script | no approval record for that job | High | P1, P7: Discord identity, hash-bound, 30 min expiry, single use |
 | Bed picture | misjudged as clear | crash, failed print | thin leftover part, glare | first-layer picture | Med | person decides on the picture; first-layer check (§1) |
 | Start | not followed | job sits waiting | a screen dialog, CANVAS mapping | readback timeout | Low | `unconfirmed`, person told; Q3, Q6 |
-| Start | **prints from another tray** (seen 2026-12-28) | wrong material at the wrong temperature | no tray named, or a tray request the printer can't use: it accepts those and picks for itself | the active tray, read once the first layer has begun (before that it still shows the last job's) | High | name the tray, all three fields; compare the active tray afterwards (P2, Q6). **Built 2026-12-28**, tried on a stand-in only |
+| Start | **prints from another tray** (seen 2026-12-28) | wrong material at the wrong temperature | no tray named, or a tray request the printer can't use: it accepts those and picks for itself | the active tray, read once the first layer has begun (before that it still shows the last job's) | High | name the tray, all three fields; compare the active tray afterwards (P2, Q6). **Built and seen right on the real printer 2026-12-28** |
 | Tray readings | unanswered on their own | an old tray list taken as current | one lost reply (it's a separate request) | no reply in 8 s | Med | only the trays go INVALID; no start until they're back (up to 30 s) |
 | Start | its answer is lost | called failed while the printer prints, and someone starts a second | Wi-Fi; the cooldown | the readings: file name and new task id | High | once sent it's never called failed: `confirmed` or `unconfirmed`, from the readings |
-| Upload | slow, or hangs | the printer sits idle, and everyone waits | a big file on a weak link | 10 min limit (**TBD**: only 0.2 MB has been timed) | Low | refused with the reason, nothing started; the readings and Stop work meanwhile |
+| Upload | slow, or hangs | the printer sits idle, and everyone waits | a big file on a weak link | 2 min limit (40 MB takes 9 s) | Low | refused with the reason, nothing started; the readings and Stop work meanwhile |
 | STAT map | wrong state | missed "done", false "error" | unmapped `sub_status` | raw code in `SUBSTAT` | Med | P10; unknown codes show as `state:<n>` and alarm minor |
 | IOC session | dropped | last values served as if live: "idle" long after the printer is gone, no alarms | 30 s ping missed, cooldown, printer off | no answer for 25 s | Med | P15: readings INVALID, no start; reconnect loop; P13 |
 | Model | `.scad` that loops, eats memory or reads files | the Obelisk stalls, and the house with it; a file leaks into a part | a model's mistake | the limit it hits | Med | P16 |
@@ -351,8 +352,8 @@ limits and results: [`printer-session.md`](printer-session.md)** (run 2026-12-28
 | Q | Question |
 |---|---|
 | Q1 | ~~Firmware version~~ **Answered 2026-12-06: V02.01.01.13, LAN-Only mode on** (touchscreen, Settings → Device). That's past 02.01.00.00, the first version where pycentauri found the file list (1044) and video-stream (1042) methods working; pycentauri itself was tested on 01.03.02.51, so upload and start are still unproven on ours (Q2, Q3). No update needed: updates are one-way (02.00.02.00+ blocks downgrades) |
-| Q2 | **Answered 2026-12-28: yes, and plain `.gcode` is accepted** (0.2 MB in 2 s). The driver's free-space request answers 0 for everything, so it can't tell a full printer. ~~Does an upload over `PUT /upload` appear on the touchscreen? Is `.gcode` accepted, or does it want `.gcode.3mf`?~~ |
-| Q3 | **Answered 2026-12-28: yes, 4 of 4, and it levels.** The printer shows the job within 1.6 s. The session's rule (twice the slowest) gives 3.2 s, but that covers the printer alone; Hestia's own start adds the upload and polling every 2 s. **Aman, 2026-12-28: 30 s, counted from when the start command has gone**, so an upload can't use it up. The upload has its own limit (10 min, **TBD**: a 7 h print is 38 MB, and only 0.2 MB has been timed) |
+| Q2 | **Answered 2026-12-28: yes, and plain `.gcode` is accepted** (0.2 MB in 2 s). The driver's free-space numbers don't change when a 40 MB file is added, so they can't tell a full printer. ~~Does an upload over `PUT /upload` appear on the touchscreen? Is `.gcode` accepted, or does it want `.gcode.3mf`?~~ |
+| Q3 | **Answered 2026-12-28: yes, 4 of 4, and it levels.** The printer shows the job within 1.6 s. The session's rule (twice the slowest) gives 3.2 s, but that covers the printer alone; Hestia's own start adds the upload and polling every 2 s. **Aman, 2026-12-28: 30 s, counted from when the start command has gone**, so an upload can't use it up. The upload has its own limit, 2 min. **Measured 2026-12-28:** 40 MB in 9.0 s and 8.9 s (4.4 MB/s, slowest 1 MiB piece 0.4 s), and the readings never lapsed. The largest file the gateway allows (134 MB) would take 30 s; the limit is four times that, for bad Wi-Fi |
 | Q4 | The `machine_status` / `sub_status` sequence through heating, leveling, printing, pause, resume, stop and complete. **Partly answered from the historian** (jobs that ran 2026-12-07 to 12-11, all to 100 %): a finished job goes from 2075 straight to `sub_status` 0 and `PROG` 100. **2077 (`complete`) was never seen** in 2 s polling, so P10 and P11 can't wait for it: "finished" has to come from the change printing → idle with `PROG` at 100. Two codes aren't mapped: 3000 (2–4 s as a job starts) and 1066 (2–40 s after nozzle heating, just before the first layer, and 2 s blips mid-print). `FIL` reads 0 until just before the first layer and drops 2–4 s before the job ends, so it means "runout" only in between. **2026-12-28:** pause, resume, stop and finish are in the session's results. 2077 does come, for under 0.1 s, so the rule above stands. 1066 also fills the gaps between steps, up to 27 s. Still open: a real runout, a multi-color job |
 | Q5 | After completion: is the filename cleared? (**Yes when idle**, with the task id: status read 2026-12-27; `PROG` stays at 100 and the layer at its last value.) ~~Does the screen need a tap before the next start?~~ **No** (2026-12-28, after a finished job and after a stopped one) |
 | Q6 | **Answered 2026-12-28.** Trays count from 0. `status` is 0 empty, 1 loaded, 2 in use; an empty tray keeps its old label, and `active_tray_id` is -1 when nothing is loaded. PLA+ and PLA Silk both have type "PLA", so match on the name. **`T0` does not mean tray 1:** the start has to say so, in `config.slot_map`: `[{"t": 0, "canvas_id": 0, "tray_id": N}]` (obeyed for trays 1 and 2, one-tool file; format from [elegoo-homeassistant](https://github.com/danielcherubini/elegoo-homeassistant/blob/main/docs/CC2_PROTOCOL.md), which reports that a partial or out-of-range entry is accepted and prints from tray 1). No prompt appeared. ~~CANVAS: is one connected, and does it say what's loaded (method 2005: each tray's material and whether it's loaded)? Which tray does a start use? pycentauri 0.9.1's `start_print` sends only the file name and where it's stored: it can't choose a tray, and its `auto_leveling` argument is accepted and then ignored. The sliced G-code does name one (`M6211 ... T0`, then `T0`, in Elegoo's start code), so the tray may be the slicer's choice: **does `T0` mean tray 1?** Does a mapping prompt appear on the screen?~~ |
@@ -409,9 +410,24 @@ server's `deploy/.env`, and off without it:
 | 1 | none | deploy | the dashboard and the light work as before |
 | 2 | `HESTIA_PRINT=1`, `HESTIA_PRINTER_STOP=1`, `HESTIA_PRINT_CARDS_CHANNEL_ID`, and the slicer running | start a cube from the touchscreen, then Stop it from `/printer` in Discord | the printer stops within 60 s and the log names who (check 10) |
 | 3 | `HESTIA_PRINTER_START=1`, `HESTIA_MCP_PRINT=1` | a cube from one prompt, with someone at the printer; compare the touchscreen's words with `STAT` at every step | right tray, light blinks first, pictures arrive, the message names the requester (checks 5 to 8) |
-| 4 | | a big model, stopped once it has started; read the upload's time from the printer IOC's log | sets the upload limit (Q3) |
+| 4 | | a 40 MB file of comments: upload it, time it, delete it (nothing to print, so nobody has to be there) | sets the upload limit (Q3) |
 | 5 | | two more cubes from two more prompts | check 1: 3 of 3 |
 | 6 | | tell the residents that prints may now start with nobody home (risk 4) | they know |
+
+**Results, 2026-12-28, on the real printer:**
+
+| Step | Result |
+|---|---|
+| 1 | Pass for the dashboard loading and every reading. The light wasn't switched from the dashboard |
+| 2 | **Pass.** Confirmed 16 s after the tap, 5 s of it the wait to be sure; the log names who. The printer took about 10 s to answer the stop, longer than the gateway waits for it, so the readings decided, as designed |
+| 3 | **Pass**, except that nobody has confirmed the ping. Tray 1 as approved, light blinked, start confirmed 38 s after the tap, pictures at 10 %, first layer and 50 %, the touchscreen's words matched from heating to printing, finished at 100 % in 17 min, and the record and message name the requester. By caliper the cube is 20.05 × 20.04 mm and 20.00 mm tall |
+| 4 | **Done:** 40 MB in 9 s (Q3) |
+| 5 | 1 of 3 |
+| 6 | Open |
+
+**Seen on the way:** `printer: ready` with a finished cube still on the plate. The printer can't sense it, so the
+picture and the person who taps are the only check (P2). And the stub of the stopped cube, black on a black
+plate, was barely visible in the picture.
 
 **Opening the rest later** (Aman, 2026-12-27: fine, after more testing), one at a time, each with its
 own flag and test: stop first (P14), then start, then pause and resume, speed. Nozzle and bed last:
