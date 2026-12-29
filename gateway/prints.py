@@ -175,9 +175,7 @@ class PrintDesk:
                     self.tick()
                     if time.time() - swept > 3600:
                         swept = time.time()
-                        for f in self.spool.iterdir():
-                            if swept - f.stat().st_mtime > KEEP_FILES_S:
-                                f.unlink()
+                        self.sweep(swept)
                 except Exception as exc:  # noqa: BLE001
                     print(f"[gateway] print desk: {exc!r}", flush=True)
                 time.sleep(1.0)
@@ -192,6 +190,11 @@ class PrintDesk:
         threading.Thread(target=run, name="print-desk", daemon=True).start()
         threading.Thread(target=watch, name="print-watch", daemon=True).start()
         return self
+
+    def sweep(self, now: float) -> None:
+        for f in self.spool.iterdir():
+            if f.name != print_spool.ON_PRINTER and now - f.stat().st_mtime > KEEP_FILES_S:
+                f.unlink()
 
     # --- pictures while it prints (P17) -------------------------------------------------------------
     def _ours(self) -> tuple[dict, str] | None:

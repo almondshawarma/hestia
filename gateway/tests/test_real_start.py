@@ -31,6 +31,7 @@ def real(tmp_path, policy_file, cam, monkeypatch):  # noqa: F811
     spool.mkdir()
     env = {**os.environ, "EPICS_CA_SERVER_PORT": str(PORT), "PYTHONUNBUFFERED": "1",
            "HESTIA_PRINTER_ACCESS_CODE": "x", "HESTIA_PRINTER_STOP": "1", "HESTIA_PRINTER_START": "1",
+           "HESTIA_PRINTER_DELETE": "1",
            "HESTIA_PRINTER_CONTROL": "", "HESTIA_PRINTER_LIGHT": "", "HESTIA_PRINT_SPOOL": str(spool)}
     ioc = subprocess.Popen([sys.executable, str(REPO / "ioc" / "tests" / "standin_printer.py"), str(log)],
                            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -79,3 +80,8 @@ def test_a_tap_becomes_a_print_and_a_stop_ends_it(real):
     assert r["verdict"] == "confirmed", r
     assert say_ended(port, name, "stopped")[1]["requester"] == "rami"
     assert (d.job(job)["state"], d.job(job)["reason"]) == ("stopped", "stopped by cora")
+
+    deadline = time.time() + 30                         # and then its file goes (P20)
+    while not (gone := [detail for what, detail in asked() if what == "method 1047"]) and time.time() < deadline:
+        time.sleep(0.2)
+    assert [g["file_path"] for g in gone] == [[name]]

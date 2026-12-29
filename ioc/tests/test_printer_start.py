@@ -155,12 +155,13 @@ def test_a_refused_upload_starts_nothing(printer, tmp_path, monkeypatch):
 def test_a_print_from_the_touchscreen_during_the_upload_wins(printer, tmp_path, still_going, why):
     """Even one that's over by then: what it made may still be on the bed."""
     approved(tmp_path)
-    printer.upload_s = 0.6
+    printer.upload_s = 2.0
 
     async def meanwhile(g):
         await asyncio.sleep(0.1)
         printer.begin("someone-elses.gcode")
-        await asyncio.sleep(0.3)
+        while g.job.value != "someone-elses.gcode":      # until the IOC has seen it
+            await asyncio.sleep(0.01)
         if not still_going:
             printer.t0 = None
     g = start(printer, tmp_path, meanwhile)
@@ -281,4 +282,5 @@ def test_the_driver_still_takes_these_calls():
     inspect.signature(CC2Printer.upload_file).bind(None, "x", remote_name="y", timeout=1.0)
     for name in ("stop", "status", "canvas_status"):
         inspect.signature(getattr(CC2Printer, name)).bind(None)
+    inspect.signature(CC2Printer.list_files).bind(None, offset=0)
     inspect.signature(CC2Printer.set_light).bind(None, True)
