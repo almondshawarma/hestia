@@ -1,6 +1,6 @@
 {
   "name": "house",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Let your own Claude find, borrow and log the house's parts and tools, read the shared manuals, keep the groceries and shopping lists, and point you to the house's web pages.",
   "author": { "name": "Aman Sharma" },
   "license": "MIT",

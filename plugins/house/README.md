@@ -6,6 +6,8 @@ keep the groceries and shopping lists. Every change is saved under your name. It
 **You need:** a computer with [Claude Code](https://code.claude.com/docs/en/overview) and Tailscale on it, both signed
 in as you. The house admin sends you the server name and makes your Part-DB and Grocy accounts.
 
+**Want your Claude to help?** Give it this page and the server name. It can do step 3 and walk you through the rest.
+
 ## Set it up (about 15 minutes)
 
 **1. Sign in to Part-DB.** Open `https://<server name>:9443` with Tailscale on. Use the name and temporary password you
@@ -36,7 +38,8 @@ Paste the token there. Not into the chat.
 
 **6. Add the manuals.** They need a second token, the house token.
 - **Already using Hestia with your Claude?** It's the same token.
-- **If not,** make one on your computer (this needs Python):
+- **If not,** make one on your computer. This needs Python: on a Mac type `python3`, and on Windows try `py` if
+  `python` opens the Store.
   ```
   python -c "import secrets,hashlib;t=secrets.token_urlsafe(32);print('token (keep):',t);print('hash (send):',hashlib.sha256(t.encode()).hexdigest())"
   ```
@@ -51,8 +54,16 @@ Then type `/plugin configure house@hestia` again and paste it under **Your house
    key.
 3. Type `/plugin configure house@hestia` once more and paste it under **Your Grocy key**.
 
-**8. Try it.** Start Claude again and ask: *"What tools do we have in the house?"*, *"Which manuals are shared?"* and
-*"What's on the shopping list?"*
+**8. Add the lights, fans and TVs.** They come from Hestia, which connects separately. Skip this if your Claude already has
+it. Put the server name and your house token from step 6 into this command, and run it in your own terminal:
+```
+claude mcp add --scope user --transport http hestia https://<server name>:9098/mcp --header "Authorization: Bearer <your house token>" --header "X-Hestia-Allow-Write: 1"
+```
+Leave out the last `--header` if Claude should only look, not switch things.
+
+**9. Try it.** Start Claude again and ask: *"What tools do we have in the house?"*, *"Which manuals are shared?"*,
+*"What's on the shopping list?"* and *"What can you see in Hestia?"* Manuals, groceries and lights work once the house admin
+has added your hash.
 
 ## The pages, without Claude
 
@@ -88,7 +99,8 @@ computer has to stay awake. The normal chat in the Claude app can't reach the ho
 
 - **Your changes are real, and everyone sees them.** Part-DB keeps a history with names.
 - **Claude asks before it uses a tool. For deleting, keep it that way:** don't choose "don't ask again" there. To make
-  sure, type `/permissions`, open **Ask** and add `mcp__plugin_house_part-db__delete_*`.
+  sure, type `/permissions`, open **Ask** and add `mcp__plugin_house_part-db__delete_*` and
+  `mcp__plugin_house_house__save_product`. The second one also asks before adding or renaming a grocery product.
 - **Deleted something by mistake?** Tell the house admin soon. It can come back from an hourly copy. Don't use Part-DB's
   own undo for that.
 - **Deleting a product in Grocy erases its stock and history too.** If you only used it up, log that instead. Grocy can't
@@ -106,10 +118,33 @@ computer has to stay awake. The normal chat in the Claude app can't reach the ho
 | `part-db` says it failed or needs authentication | The token is wrong or expired. Make a new one and repeat step 4 |
 | `part-db` isn't there at all | Step 4 isn't done yet, or Claude needs a restart |
 | `house` fails or says "unauthorized" | The house token is wrong, or the admin hasn't added its hash yet. Tailscale must be signed in as you |
+| `hestia` fails or says "unauthorized" | The same causes. If you typed the wrong token, run `claude mcp remove hestia` and repeat step 8 |
 | Groceries say there's no key, or it isn't accepted | Do step 7 again with a new key |
 | "Access denied" | That's not something roommates can do. Ask the house admin |
 
 **To remove it:** `claude plugin uninstall house@hestia`, then delete the token in Part-DB and the key in Grocy.
+For the lights: `claude mcp remove hestia`.
+
+## If you're the Claude doing the setup
+
+Someone gave you this page so you can help. Ask for the server name if you don't have it, and go one step at a time.
+
+**You run,** once they agree:
+- The three commands in step 3. If `claude update` fails because Claude is running, ask them to run it later, with Claude closed.
+- The two "ask first" rules from "Good to know". Add them to `permissions.ask` in `~/.claude/settings.json`, and keep
+  everything that's already there.
+- A check that `https://<server name>:9443` answers. If it doesn't, Tailscale is off or they don't have access yet.
+
+**They do,** because it needs their password, a secret or a command only a person can type:
+- Signing in, changing passwords, and making the Part-DB token and the Grocy key (steps 1, 2 and 7).
+- The Python command in step 6 and the whole command in step 8, in their own terminal. If you run them, the token ends up
+  in this chat.
+- Pasting tokens with `/plugin configure`, turning on auto-update (step 5), and restarting Claude.
+
+**Never ask for a token, key or password, and don't read one from a file.** If they paste one here anyway, tell them to make
+a new one. Only the hash is safe to share, and they send it to the house admin themselves.
+
+After the restart, try the questions in step 9 with them. Installed is not the same as working.
 
 ---
 
