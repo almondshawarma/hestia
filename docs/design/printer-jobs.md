@@ -29,9 +29,9 @@ started and stopped from the server with no tap. **The start has to name the tra
 **Built after the gate, 2026-12-28:** the real start and Stop, tested against a stand-in for the printer and
 **used on the real printer the same evening**: a Stop, then a cube from one prompt to the finished message
 (§8, "Switching it on", has the results and what's left).
-**Added 2026-12-28 at Aman's request:** Hestia deletes its own files from the printer (P20), tested against the
-stand-in only and off by its own switch. The 10 min wait, and keeping a file whose print it lost sight of, are
-Claude's proposals; merging the change approves them.
+**Added 2026-12-28 at Aman's request:** Hestia deletes its own files from the printer (P20). The 10 min wait, and
+keeping a file whose print it lost sight of, were Claude's proposals; Aman approved them by merging #35. **On since
+2026-12-29**, and it took only its own file on the real printer (§8, step 7).
 **Built after the session, 2026-12-28, and deployed the same day:** what's in each tray, as PVs, on the
 dashboard and in the MCP; a word for every state seen; and, for the sim's print jobs only, a named tray
 that is checked before slicing, at the tap and by the IOC (P2).
@@ -246,7 +246,7 @@ pause: a paused printer turns its nozzle off after 5 min but keeps the bed hot (
 | Filament | wrong material in the tray | failed print, clogged nozzle | tray set up wrong by hand | none: we trust what the tray was set to | Low | P2; the card says "set up as"; first-layer picture |
 | Slicer | different G-code than the GUI | surprise print | version drift, preset drift | G-code hash in the record | Med | pin the slicer version; presets in git |
 | Slicer | **settings silently replaced by defaults, and it reports success** (seen 2026-12-27) | wrong temperatures, cold bed, part comes loose | a preset that inherits; no build plate given | compare the settings block in the G-code with the preset | High | flattened presets; refuse a slice whose own settings block disagrees with its preset |
-| Storage on printer | fills up | upload fails | Hestia's files pile up | disk info (method 1048) | Low | P20: Hestia deletes its own files after the job. **Built 2026-12-28**, not yet tried on the real printer; until it's switched on they pile up |
+| Storage on printer | fills up | upload fails | Hestia's files pile up | disk info (method 1048) | Low | P20: Hestia deletes its own files after the job. **Built 2026-12-28, on since 2026-12-29** (§8, step 7) |
 | Delete | takes someone else's file | their work is gone | a name that looks like Hestia's | none afterwards | Med | P20: exact names from the IOC's own list, never a pattern |
 | Delete | takes a file that's still needed | a print is lost, or can't resume | a power cut mid-print reads "idle" afterwards; the IOC restarted during a job; someone reprints it at the screen | the IOC saw it running and then idle, with no silence between | Med | P20: otherwise it stays until another job has run. Whether this printer can resume after a power cut isn't known, so this assumes it can. Left over: someone who presses Print on that same file in the 2 s between the last look and the delete |
 | Delete | doesn't work | files pile up as before | busy printer, lost answer | the printer's own list still has it | Low | said in the log, tried again after 10 min |
@@ -433,7 +433,7 @@ server's `deploy/.env`, and off without it:
 | 4 | **Done:** 40 MB in 9 s (Q3) |
 | 5 | **Pass, 3 of 3** (check 1): three cubes from three prompts, each approved with one tap. Confirmed starts 38, 39 and 34 s after the tap; 17, 19 and 18 min with heating and leveling; tray 1 and three pictures each time. The third ran on the 2 min upload limit, and its finished message came to the print cards' channel with a picture and a ping. Three of three is a short record: at 95 % confidence it only says that at least 37 % of prints would work |
 | 6 | **Done:** Aman told the residents, 2026-12-28 |
-| 7 | Open |
+| 7 | **Passed 2026-12-29:** 23 files before, 24 when a 15 mm tile finished, then the same 23 names again. The tile's file went a little over 10 min after the print ended, and nothing else did. Not tried on the real printer: a power cut, a restart mid-print, or a reprint from the screen (stand-in only) |
 
 **Seen on the way:** `printer: ready` with a finished cube still on the plate. The printer can't sense it, so the
 picture and the person who taps are the only check (P2). And the stub of the stopped cube, black on a black
