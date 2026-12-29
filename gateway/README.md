@@ -11,8 +11,10 @@ front-end ──HTTP, loopback──▶ gateway ──Channel Access──▶ IO
   mcp  (the person's own token)   │ changelog.py  SQLite, every attempt, before answering
 ```
 
-Today the **web** goes through it. The Discord bot and the MCP still write Channel Access
-themselves and move over next; until they do, "one path" holds for the web only.
+Every front-end goes through it: the web dashboard, the Discord bot, the MCP and the scene
+scheduler. None of them holds a Channel Access client, and a test fails if one grows one
+(`tests/test_frontends.py`). The alarm bot, the InfluxDB bridge and the desktop GUI do read PVs
+straight from the IOCs, but they never write one.
 
 ## Rules
 

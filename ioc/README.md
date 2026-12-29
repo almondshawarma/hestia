@@ -5,7 +5,7 @@ Caproto **soft IOCs**, one per device class. Each subscribes to the MQTT field b
 
 | File            | Device class          | PVs                                  | Status |
 |-----------------|-----------------------|--------------------------------------|--------|
-| `puck_ioc.py`   | environmental pucks   | `HES:<AREA>:BME<n>:{TEMP,RH,PRES}`   | ✅ v0 |
+| `puck_ioc.py`   | environmental pucks   | `HES:<AREA>:BME<n>:{TEMP,RH,PRES}`, `LUX<n>:LUX`, `MIC<n>:LVL`, `LCD<n>:{MSG,STAT}` | ✅ v0 |
 | `printer_ioc.py`| 3D printer (CC2)      | `HES:<AREA>:PRINT<n>:*`              | ✅ v0 |
 | `switch_ioc.py` | servo switch flippers | `HES:<AREA>:SW:<LOAD>:{VAL,RBV}`     | ✅ v0 |
 | `tv_ioc.py`     | televisions (any brand, via `drivers/tv/`) | `HES:<AREA>:TV<n>:*` | ✅ v1 |
@@ -28,12 +28,13 @@ caproto-monitor HES:LR:BME1:TEMP
 
 ## Design notes
 - **One IOC per device class**, mirroring Helios's "one thin server per domain" rule.
-- Actuator IOCs will expose the **VAL (setpoint) / RBV (readback)** pair and publish the
-  setpoint back to MQTT for the ESP32 to act on, but don't trust a command without the readback.
+- Actuator IOCs expose the **VAL (setpoint) / RBV (readback)** pair. For our own ESP32 devices
+  the setpoint goes back out over MQTT; bought devices get it through their vendor driver (below).
+  Either way, don't trust a command without the readback.
 - v0 uses a **static** puck list (`PUCKS` dict). A later version can create PVs on MQTT
-  discovery. Actuator writes will map PV `caput` → MQTT publish → ESPHome.
-- Authorization is **not** done here, it's Channel Access access-security (`.acf`,
-  see `deploy/`). Keep IOCs about devices, not permissions.
+  discovery.
+- Authorization is **not** done here, it's the write gateway's job (`../gateway/README.md`), and
+  so are the commands people send. Keep IOCs about devices, not permissions.
 
 ## Vendor drivers (`drivers/`): the asyn split
 An IOC owns the PVs and the control discipline; a **driver** owns one vendor's protocol. That's

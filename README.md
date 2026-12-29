@@ -20,6 +20,8 @@ As of December 2026, two sensor pucks report the temperature, humidity, pressure
 
 It can also run the 3D printer. You describe a part to Claude, Hestia slices it and sends you a picture of the print bed, and nothing starts until a person taps Approve. The first three test cubes came from three prompts, and all three finished. I measured the first one at 20.05 × 20.04 × 20.00 mm, and we'd asked for 20! [How that works, and what went wrong first](docs/design/printer-jobs.md).
 
+Before you build something, Claude can check what we already own. The [house plugin](plugins/house/README.md) connects it to the parts and tools we log in [Part-DB](https://github.com/Part-DB/Part-DB-server), so you can ask "do we have a voltage regulator?" before anyone orders one. We're still logging everything.
+
 ## Try it
 
 You don't need any hardware, just [Python](https://www.python.org/downloads/) 3.12 or 3.13.
@@ -66,11 +68,14 @@ flowchart TB
 
 Everything else only knows the names. We could swap the TV for another brand by writing one new driver, and the web page, Discord, and Claude wouldn't need to change.
 
+The 3D printer is the best example we have. It came from a store and speaks its own language, so one IOC learned that language and gave everything a name, down to the filament in each tray (`HES:LR:PRINT1:TRAY1:MAT`). Once those names existed, Grafana could plot the nozzle temperature, the alarm bot could watch for the filament running out, and the gateway could read the trays before a print. We needed that last one! On an early print, two trays held the same kind of filament, the printer picked one by itself, and the part came out white. Now, if two trays match, Hestia makes you say which one.
+
 ## What isn't working yet
 
 - **The switch can't tell if the light is on.** The readback comes from the board after it moves the arm. If the arm missed, it would still say "on." The sensor puck in the same room measures light, so I'd like to try checking one against the other.
 - **No sensor controls anything yet.** Hestia only does what somebody asks for or schedules. The first feedback loop will probably be humidity, but the boards need their own limits first, so a crashed server can't leave something running.
 - **The fan drops offline.** It locks up when our driver reconnects too often. A version that opens one connection and keeps it is in progress.
+- **Nobody counts the filament.** Hestia knows what's in each tray and how many grams a print should use, and Part-DB has a place to log each spool, but the two don't talk to each other yet.
 - **The pucks don't have a case.** The board warms up and can throw the thermometer off by 1 to 3 °C, so the case has to keep them apart.
 - **The curtains and blinds** don't move. That part isn't written.
 

@@ -16,13 +16,18 @@ meaningfully edit it. For every part, commit:
 
 | Part                        | Source                         | Status |
 |-----------------------------|--------------------------------|--------|
-| `switch-flipper/`           | `toggle_flipper.scad`          | super rough, caliper-tune before printing |
+| Switch arm on our walls     | carjo3000's [Servo Switch Plate Mount](https://www.thingiverse.com/thing:1156995) (CC BY-NC) | in use; download it there, the files aren't in this repo |
+| `switch-flipper/`           | `toggle_flipper.scad`          | our own draft, super rough, caliper-tune before printing |
+| `switch-flipper/`           | `toggle_flipper_coaxial.scad`  | second draft: the servo turns about the toggle's own pivot; just as rough |
 | `puck-case/`                | TODO : vent + thermal-isolate BME280 from the ESP32 | TODO |
 
 ## Switch flipper
-Renter-safe, mounts on the existing faceplate screws, one servo per gang, servo horn throws
-the toggle, Fan+light 2-gang one plate, two servos, one ESP32-C3 (`firmware/
-switch-flipper/`). **Measure the CAPITALISED params** in the `.scad` with calipers first.
+The arms in use are carjo3000's design, run by `../firmware/switch-flipper/`: one plate, two
+switches, two servos, one ESP32.
+
+The two `.scad` files are our own drafts of the same job: renter-safe, mounts on the existing
+faceplate screws, one servo per gang, servo horn throws the toggle. **Measure the CAPITALISED
+params** in the `.scad` with calipers first.
 
 ## Puck case, don't skip the thermal note
 The ESP32 self-heats and will bias the BME280 by 1–3 °C if they share a sealed box. The case

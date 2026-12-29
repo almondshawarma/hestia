@@ -21,9 +21,10 @@ caproto-monitor HES:LR:BME1:TEMP
   never expose the personal Helios services to others (see `../docs/ARCHITECTURE.md`).
 - The **IOC uses `network_mode: host`** so Channel Access UDP broadcasts (5064/5065) reach
   clients on the LAN/Tailscale.
-- **Access-security** (`access_security.acf`, TODO): per-room read/write rules keyed on the
-  `HES:RM<x>:` prefixes. This is where others get scoped control. Not enforced yet: no IOC
-  checks an `.acf`, so for now Channel Access is protected only by who can reach the ports.
+- **Who may do what** is decided by the write gateway (`../gateway/README.md`), from the
+  `people:` section of the private `bots/policy.yaml`. The IOCs themselves check nothing: a raw
+  Channel Access write skips the gateway, so those ports are protected only by who can reach
+  them.
 - **Web dashboard** publishes `127.0.0.1:8097` only and is reached through `tailscale serve`
   (HTTPS `:9097`), which tells it who's asking, and reads and writes through the write gateway
   (`../docs/design/write-gateway.md`). Keep it loopback-only: serve being the one way in is
