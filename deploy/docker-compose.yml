@@ -68,6 +68,7 @@ services:
       # Print jobs (docs/design/printer-jobs.md): off until each is "1" in ./.env. Start needs stop.
       HESTIA_PRINTER_STOP: "${HESTIA_PRINTER_STOP:-}"
       HESTIA_PRINTER_START: "${HESTIA_PRINTER_START:-}"
+      HESTIA_PRINTER_DELETE: "${HESTIA_PRINTER_DELETE:-}"     # the files it uploaded, after their jobs
       HESTIA_PRINT_SPOOL: "/spool"
     volumes:
       - hestia_print_spool:/spool   # approved jobs, from the gateway

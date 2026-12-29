@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import os
 import sqlite3
 import sys
 import threading
@@ -1197,3 +1198,13 @@ def test_stop_and_silence_against_the_sim_ioc(live, cam):
         UNPLUG.unlink(missing_ok=True)
         gw.prints = None
         gw.cameras.pop(DEV, None)
+
+
+def test_the_sweep_takes_old_files_but_not_the_iocs_list(tmp_path):
+    for name in ("old.gcode", "new.gcode", prints.print_spool.ON_PRINTER):
+        (tmp_path / name).write_text("{}")
+    now = time.time()
+    for name in ("old.gcode", prints.print_spool.ON_PRINTER):
+        os.utime(tmp_path / name, (now - prints.KEEP_FILES_S - 60,) * 2)
+    prints.PrintDesk.sweep(SimpleNamespace(spool=tmp_path), now)
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["new.gcode", prints.print_spool.ON_PRINTER]

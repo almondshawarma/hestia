@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
+ON_PRINTER = "on-printer.json"                  # the IOC's; the gateway's clean-up leaves it alone
 JOB_ID = re.compile(r"[0-9a-z]{4,20}")          # also what keeps a job id from naming another path
 
 
@@ -83,3 +84,20 @@ def claim(spool: Path, job: str, now: float) -> Approved:
     if rec.get("job") != job or sha256(gcode) != want:
         raise NotApproved("G-code isn't what was approved")
     return ok
+
+
+def on_printer(spool: Path) -> dict[str, bool]:
+    """IOC only: the files it has put on the printer -> whether each one's job is over (P20)."""
+    try:
+        return {str(name): over is True for name, over in
+                json.loads((Path(spool) / ON_PRINTER).read_text(encoding="utf-8")).items()}
+    except FileNotFoundError:
+        return {}
+
+
+def save_on_printer(spool: Path, files: dict[str, bool]) -> None:
+    """IOC only: whole or not at all."""
+    dest = Path(spool) / ON_PRINTER
+    tmp = dest.with_suffix(".tmp")
+    tmp.write_text(json.dumps(files), encoding="utf-8")
+    os.replace(tmp, dest)

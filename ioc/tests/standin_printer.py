@@ -2,7 +2,7 @@
 stops with no printer (test_printer_start.py, gateway/tests/test_real_start.py).
 
 It answers as ours did on 2026-12-28 (docs/design/printer-session.md): a file name it doesn't have is an
-error, a start that names no usable tray is accepted and prints from tray 1, and uploads go over HTTP, which
+error (for a delete that's a guess), a start that names no usable tray is accepted and prints from tray 1, and uploads go over HTTP, which
 here is the driver's own upload code talking to a small server.
 
     python standin_printer.py LOGFILE        # printer_ioc.py's real loop against it, over Channel Access
@@ -99,12 +99,21 @@ class StandIn:
 
     async def _cc2_request(self, method, params, *, timeout=15.0):
         self._ask(f"method {method}", params)
+        if method == 1047 and set(params["file_path"]) <= set(self.files):
+            for name in params["file_path"]:
+                del self.files[name]
+            return {"error_code": 0}
         if method != 1020 or params.get("filename") not in self.files:
             raise PrinterError(f"CC2 method {method} returned error_code=1003")
         slots = params.get("config", {}).get("slot_map") or [{}]
         tray = slots[0].get("tray_id") if {"t", "canvas_id", "tray_id"} <= set(slots[0]) else None
         self.begin(params["filename"], tray + 1 if tray in range(p.TRAYS) else 1)
         return {"error_code": 0}
+
+    async def list_files(self, storage="local", *, offset=0, limit=100):
+        self._ask("files")
+        names = sorted(self.files)
+        return {"file_list": [{"filename": n} for n in names[offset:offset + limit]], "total": len(names)}
 
     def begin(self, name: str, tray: int = 1):
         """Also what someone pressing Print on its touchscreen looks like."""
@@ -124,5 +133,5 @@ if __name__ == "__main__":
     import pycentauri
     stand_in = StandIn(log=Path(sys.argv[1]), upload_s=3.0)
     pycentauri.CC2Printer = SimpleNamespace(connect=stand_in.connect)
-    p.POLL_S, p.BLINK_S, p.TRAY_POLL_S = 0.2, 1.0, 2.0
+    p.POLL_S, p.BLINK_S, p.TRAY_POLL_S, p.KEEP_S = 0.2, 1.0, 2.0, 3.0
     p.main(cc2_host="stand-in")

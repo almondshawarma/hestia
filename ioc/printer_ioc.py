@@ -21,6 +21,7 @@ Config (env; keep the access code OUT of git — public repo):
     HESTIA_PRINTER_START        "1" to allow START:VAL (print a job a resident approved). Needs
                                 HESTIA_PRINTER_STOP too: no starting what can't be stopped
                                 (docs/design/printer-jobs.md, P14)
+    HESTIA_PRINTER_DELETE       "1" to delete the files this IOC uploaded, once their jobs are over (P20)
     HESTIA_PRINT_SPOOL          the gateway's folder of approved jobs (print_spool.py); START needs it
 
 Usage
@@ -61,6 +62,7 @@ TRAY_WAIT_S = 8.0   # its answer has this long, so a lost one can't silence the 
 UPLOAD_S = 120.0    # 40 MB took 9 s; the largest file allowed (134 MB) would take 30, times 4 for bad Wi-Fi
 BLINK_S = 20.0      # the light blinks this long before a start moves anything (design, §5)
 SEND_S = 15.0       # how long to wait for the printer to answer the start command
+KEEP_S = 600.0      # our files stay this long after the printer was last in use, for a reprint at its screen
 
 
 def _reading(**kw):
@@ -183,6 +185,11 @@ class Printer(PVGroup):
     _starting = False               # one at a time: an upload can take minutes
     # STOP: likewise what stops the running job.
     _stopper = None
+    # DELETE: what deletes our files, None while that's off; the files this IOC uploaded -> whether each
+    # one's job is over (print_spool.on_printer); and the job we're watching run.
+    _deleter = None
+    _mine: dict[str, bool] | None = None
+    _watching = ""
     # When it was last in use, or we couldn't tell (monotonic). A start needs it idle all along.
     _used = float("-inf")
     _asked = float("-inf")          # when we last asked the printer something, and whose turn is next
@@ -209,12 +216,49 @@ class Printer(PVGroup):
 
     async def lost(self) -> None:
         """The printer isn't answering: keep the last values, and say they aren't live (P15)."""
-        self._used = time.monotonic()
+        self._used, self._watching = time.monotonic(), ""
         if not self._silent:
             self._silent = True
             await self.alarms["reading"].write(status=AlarmStatus.COMM, severity=AlarmSeverity.INVALID_ALARM)
             print("[printer] no answer from the printer; readings INVALID", flush=True)
         await self.trays_known(False)
+
+    def mine(self) -> dict[str, bool]:
+        if self._mine is None:
+            try:
+                self._mine = print_spool.on_printer(self._spool) if self._spool else {}
+            except (OSError, ValueError, AttributeError) as exc:
+                print(f"[printer] can't read the list of our files, so they stay: {exc!r}", flush=True)
+                self._mine = {}
+        return self._mine
+
+    def note_files(self, files: dict[str, bool]) -> None:
+        """Write down which of our files' jobs are over. Kept on disk: a restart mustn't forget them."""
+        if self._spool and files != self.mine():
+            self._mine = files
+            print_spool.save_on_printer(self._spool, files)
+
+    def watch_job(self) -> None:
+        """After each status. A job is over once we've seen it running and then idle, or something else
+        running. Idle alone doesn't say so: a printer that lost power mid-print reads that too, and it
+        may still offer to resume from the file."""
+        files, job = self.mine(), self.job.value
+        if job:
+            self._watching = job
+            files = {name: name != job for name in files}
+        elif self.stat.value == "idle" and self._watching:
+            files = {name: over or name == self._watching for name, over in files.items()}
+            self._watching = ""
+        try:
+            self.note_files(files)
+        except OSError as exc:      # a full disk mustn't cost us the readings
+            print(f"[printer] can't save the list of our files: {exc!r}", flush=True)
+
+    def deletable(self) -> list[str]:
+        """Our files that may go now: their jobs are over, and the printer has been idle for KEEP_S."""
+        if self._starting or self.busy() or time.monotonic() - self._used < KEEP_S:
+            return []
+        return [name for name, over in self.mine().items() if over]
 
     async def trays_known(self, known: bool, why: str = "") -> None:
         """Whether the TRAY* PVs are the printer's current word."""
@@ -457,6 +501,7 @@ async def _push_status(g: Printer, st) -> None:
     if g.stat.value not in ("idle", "uploading") or g.job.value:
         g._used = time.monotonic()
     await g.heard()
+    g.watch_job()
 
 
 _TRAY_STATE = {0: "empty", 1: "loaded", 2: "in use"}     # measured, 2026-12-28
@@ -538,8 +583,18 @@ async def _blink(group: Printer) -> None:
 async def cc2_start(group: Printer, ok: print_spool.Approved) -> str:
     """Upload, warn, look again, start. Raises if nothing was started. Returns what went wrong with the
     printer's answer, or "": once the command has gone, only its readings can say if it's printing."""
-    began = time.monotonic()
     _connected(group)
+    # before the upload, so not even half a file is forgotten
+    group.note_files({**group.mine(), ok.filename: False})
+    try:
+        return await _upload_and_start(group, ok)
+    except Exception:
+        group.note_files({**group.mine(), ok.filename: True})   # it will never print
+        raise
+
+
+async def _upload_and_start(group: Printer, ok: print_spool.Approved) -> str:
+    began = time.monotonic()
     await _upload(group, ok)
     await _blink(group)
     await group.turn()
@@ -565,8 +620,53 @@ async def cc2_stop(group: Printer) -> None:
     await _connected(group).stop()
 
 
+async def _files(group: Printer) -> set[str]:
+    """The names in the printer's own storage."""
+    names: list[str] = []
+    while True:
+        await group.turn()
+        page = await _connected(group).list_files(offset=len(names))
+        got = [f["filename"] for f in page["file_list"]]
+        names += got
+        if len(names) >= page["total"]:
+            return set(names)
+        if not got:         # half a list would make a file look gone
+            raise RuntimeError("the printer didn't give its whole list")
+
+
+async def cc2_delete(group: Printer) -> None:
+    """Delete our files whose jobs are over (P20), and believe it once the printer's list says so."""
+    await group.turn()
+    await _push_status(group, await _connected(group).status())
+    await group.turn()
+    if not (names := group.deletable()):        # as of that look, and any since
+        return
+    try:            # not pycentauri's delete_files: it asks twice at once, which P13 rules out
+        await _connected(group)._cc2_request(1047, {"storage_media": "local", "file_path": names})
+    except Exception as exc:  # noqa: BLE001 (it may have got there, or they were gone already)
+        print(f"[printer] delete: {exc!r}", flush=True)
+    left = await _files(group)
+    if gone := [n for n in names if n not in left]:
+        group.note_files({n: over for n, over in group.mine().items() if n not in gone})
+        print(f"[printer] deleted from the printer: {', '.join(gone)}", flush=True)
+    if stuck := [n for n in names if n in left]:
+        raise RuntimeError(f"still on the printer: {', '.join(stuck)}")
+
+
+async def tidy(group: Printer) -> None:
+    """Its own task, so a slow answer can't hold up the readings."""
+    while True:
+        await asyncio.sleep(KEEP_S / 10)
+        try:
+            if group._deleter and group.deletable():
+                await group._deleter()
+        except Exception as exc:  # noqa: BLE001 (files left behind do no harm: say so, try again later)
+            print(f"[printer] couldn't delete our files: {exc}; again in {KEEP_S:.0f} s", flush=True)
+            await asyncio.sleep(KEEP_S)
+
+
 async def cc2_loop(group: Printer, host: str, access_code: str, control: bool, light: bool = False,
-                   stop: bool = False, start: bool = False) -> None:
+                   stop: bool = False, start: bool = False, delete: bool = False) -> None:
     """Connect to the CC2 via pycentauri and stream status into the PVs (reconnect forever)."""
     try:
         from pycentauri import CC2Printer  # lazy so --sim/--list-pvs need no pycentauri
@@ -577,14 +677,16 @@ async def cc2_loop(group: Printer, host: str, access_code: str, control: bool, l
         start = False
     group._stopper = (lambda: cc2_stop(group)) if stop else None
     group._starter = (lambda ok: cc2_start(group, ok)) if start else None
+    group._deleter = (lambda: cc2_delete(group)) if delete else None
     allowed = ", ".join(n for n, on in (("setpoints and CMD", control), ("light", control or light),
-                                        ("stop", stop), ("start", start)) if on) or "nothing (read-only)"
+                                        ("stop", stop), ("start", start),
+                                        ("delete its own files", delete)) if on) or "nothing (read-only)"
 
     while True:
         printer = None
         try:
             printer = await CC2Printer.connect(host, access_code=access_code,
-                                               enable_control=control or light or stop or start,
+                                               enable_control=control or light or stop or start or delete,
                                                push_period_ms=2000)
             # pycentauri has one switch for every command, so it's our own flags that keep the rest shut
             group._printer, group._control = printer, control
@@ -755,7 +857,8 @@ async def sim_loop(group: Printer, idle: bool = False, speed: float = 1.0,
 def _startup_hook(group: Printer, silent_s: float, coro, *args):
     async def hook(*_a):
         group._tasks = [asyncio.ensure_future(coro(group, *args)),      # asyncio holds tasks weakly
-                        asyncio.ensure_future(watch_silence(group, silent_s))]
+                        asyncio.ensure_future(watch_silence(group, silent_s)),
+                        asyncio.ensure_future(tidy(group))]
     return hook
 
 
@@ -770,11 +873,11 @@ def main(sim: bool = False, cc2_host: str | None = None, sim_idle: bool = False,
         code = os.environ.get("HESTIA_PRINTER_ACCESS_CODE", "")
         if not code:
             raise SystemExit("set HESTIA_PRINTER_ACCESS_CODE (from the printer touchscreen) for --cc2")
-        control, light, stop, start = (
+        control, light, stop, start, delete = (
             os.environ.get(f"HESTIA_PRINTER_{what}", "").lower() in ("1", "true", "yes", "on")
-            for what in ("CONTROL", "LIGHT", "STOP", "START"))
+            for what in ("CONTROL", "LIGHT", "STOP", "START", "DELETE"))
         source, hook = f"CC2 {cc2_host}", \
-            _startup_hook(group, SILENT_S, cc2_loop, cc2_host, code, control, light, stop, start)
+            _startup_hook(group, SILENT_S, cc2_loop, cc2_host, code, control, light, stop, start, delete)
     elif sim:
         source, hook = "SIM (synthetic)", \
             _startup_hook(group, SILENT_S / sim_speed, sim_loop, sim_idle, sim_speed, sim_unplug)
