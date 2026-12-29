@@ -101,24 +101,19 @@ def ending(seen=("printing", "idle"), progress=100.0, last=99.0):
     return JobEnd(NAME, frozenset(seen), progress, last, 312, 0, 3600.0)
 
 
-def test_every_outcome_is_one_we_can_word():
-    for e in (ending(), ending(progress=0), ending(seen=("printing", "error"))):
-        assert how_it_ended(e) in print_jobs.OUTCOMES
-
-
-@pytest.mark.parametrize("end,allowed", [
-    (ending(), {"finished"}),
-    (ending(progress=0, last=43), {"stopped", "failed"}),                   # a stop, as measured
-    (ending(progress=43, last=43), {"stopped", "failed"}),                  # never seen, but not a finish
-    (ending(seen=("printing", "stopping", "idle"), progress=43, last=43), {"stopped"}),
-    (ending(seen=("printing", "stopped", "idle"), progress=99, last=99), {"stopped"}),
-    (ending(seen=("printing", "error"), progress=60, last=60), {"failed"}),
-    (ending(seen=("printing", "error", "idle")), {"failed", "ended"}),      # reached 100, but...
+@pytest.mark.parametrize("end,outcome", [
+    (ending(), "finished"),
+    (ending(progress=0, last=43), "stopped"),                               # "stopping" missed
+    (ending(progress=0, last=99), "stopped"),                               # last_progress says nothing
+    (ending(progress=43, last=43), "stopped"),                              # never seen, but not a finish
+    (ending(seen=("printing", "stopping", "idle"), progress=0, last=43), "stopped"),
+    (ending(seen=("printing", "stopped", "idle"), progress=99, last=99), "stopped"),
+    (ending(seen=("printing", "error"), progress=60, last=60), "failed"),
+    (ending(seen=("printing", "error", "stopping", "idle"), progress=0, last=60), "failed"),
+    (ending(seen=("printing", "error", "idle")), "failed"),                 # reached 100, but faulted
 ])
-def test_the_outcome_rule(end, allowed):
-    if how_it_ended(ending()) == "ended":
-        pytest.skip("how_it_ended() isn't written yet: every job is reported as 'Print ended'")
-    assert how_it_ended(end) in allowed
+def test_the_outcome_rule(end, outcome):
+    assert how_it_ended(end) == outcome and outcome in print_jobs.OUTCOMES
 
 
 def test_the_message_has_what_you_would_walk_over_to_check():

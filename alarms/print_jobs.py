@@ -34,25 +34,26 @@ OUTCOMES = {                        # what how_it_ended() may return -> (title, 
     "finished": ("Print finished", "info"),
     "stopped": ("Print stopped early", "warning"),
     "failed": ("Print failed", "warning"),
-    "ended": ("Print ended", "info"),
 }
 
 
 def how_it_ended(end: JobEnd) -> str:
-    """Name the outcome: "finished", "stopped", "failed", or "ended" when it can't be told.
+    """Name the outcome: "failed", "stopped" or "finished" (Aman's rule, 2026-12-28).
 
-    TODO(Aman): the 5-10 lines that decide. "ended" is a safe stand-in: the message already goes out
-    with the progress and a picture, it just doesn't claim an outcome. What's known:
-      * A finished job (12 of 12 in the historian): end.progress is 100, last_progress is 99 or 100.
-      * A stopped job (3 of 3, 2026-12-28): end.progress is 0, last_progress is wherever it had got to.
-        "stopping" lasted 1 to 9 s, so it's usually in end.seen but polling every 3 s can miss it.
-        "stopped" lasted under 0.1 s: don't count on it.
-      * "error" in end.seen means the printer reported a fault. It may still have reached 100.
-    So: which signal wins when two disagree? Calling a failed print "finished" costs more than
-    calling a finished one "ended".
-    The tests for this are waiting in tests/test_print_jobs.py and run once it's written.
+    The order matters: a fault wins, even over 100 %, because calling a failed print "finished" is the
+    costly mistake. What the printer does (printer-session.md):
+      * A finished job (12 of 12 in the historian) leaves PROG at 100. last_progress can't tell: it's
+        99 for a job that finished and for one stopped at 99.
+      * A stopped job (3 of 3) leaves it at 0. "stopping" lasts 1 to 9 s, so polling every 3 s can miss
+        it. So short of 100 with no other clue is "stopped" too; a power cut may read the same.
     """
-    return "ended"
+    if "error" in end.seen:
+        return "failed"
+    if end.seen & {"stopping", "stopped"}:
+        return "stopped"
+    if end.progress >= 100:
+        return "finished"
+    return "stopped"
 
 
 def _duration(seconds: float) -> str:
