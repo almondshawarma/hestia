@@ -96,6 +96,7 @@ when someone sleeps or is away (privacy). (4) A scene widening someone's access 
 | Scheduler | runs late after a reboot | fan on at 04:00 | log | M | skip runs > 5 min late (D8) |
 | Scheduler / gateway | dies with the fan on | fan runs on | RBV, health | M | fan's own MCU timer set on every "on" (D9): **not software on the Obelisk** |
 | Fan IOC | Tuya key changes after re-pairing | fan unreachable | STAT `offline`, INVALID severity | L | re-fetch the key; buttons still work |
+| Fan IOC | the fan locks up after too many handshakes: it takes a connection and hangs up at once (found 2026-12-29) | fan can't be read or commanded, **including off**, for days | STAT `offline`, INVALID severity; the IOC logs the reason | M | one connection kept open; 30 s to 5 min between tries when refused; the fan's own timer still turns it off (D9), and an "on" whose timer failed is retried; unplug the fan to clear it |
 | Light | flicker or buzz at low level | annoying, a stressed driver | Demo (S2) | L | brightness floor from the sweep (D12) |
 | KP405 | load beyond 150 W LED | overheating | Inspection | H | label check: one string, a few watts. Don't chain past the rating |
 | Scene | partly applied | wrong state, silently | per-step verdicts | L | `partial` names the failed steps (D6) |
@@ -168,13 +169,24 @@ sign-off.
   max 0.56 s. The perceptual curve (`curve.py`, D12) is still the linear placeholder; a measured
   curve from `HES:RMB:LUX1:LUX` against level is planned for winter break.
 - **S4** 5 outside changes per device (D4). **TBD (S4):** is the 5 s poll enough, or does the fan need
-  its status push?
+  its status push? The poll now asks over one open connection (2026-12-29), so polling costs no
+  handshakes.
 - **S5** Fan on remotely, check the timer is set; stop Hestia, use the buttons (D9, D10). **First
   half done 2026-12-06:** a remote on set the fan's own timer, `TMR:RBV` = 6 h, and a remote cancel
   was refused. Still to do: the buttons and app with Hestia stopped (D10).
 
 **Not in this PR.** ~~The web dashboard has no scene button yet~~: added 2026-12-29 (`GET /api/scenes`,
 `POST /api/scene`, both passed to the gateway); `deploy/` has no services for the two IOCs or the scheduler (Aman deploys).
+
+**Amended 2026-12-29: one connection to the fan.** The driver opened a new connection for every call,
+about 17,000 a day, and over 23 days the fan was offline about three quarters of the time in seven
+stretches. It still answered ping, but hung up on every connection. That matches a known lockup of
+Tuya 3.4 devices ([tinytuya issue 581](https://github.com/jasonacox/tinytuya/issues/581)). *Alternative:*
+polling once a minute is a smaller change, but that thread has devices locking up when polled every
+2 minutes. **Acceptance:** (1) an hour of polls and commands is one handshake; (2) a locked fan gets
+at most 15 tries an hour, not 720; (3) the log says why, once; (4) it comes back within 5 min of being
+unplugged and plugged in; (5) no lost command and no stale reading. All pass against a stand-in fan
+(`ioc/tests/test_fan_tuya.py`). **TBD:** a week on the real fan without a lockup.
 
 **Open risks.** (0) This fan's timer tops out at 6 h, so the safe-state timer is 6 h, not the
 8 h default (the IOC caps it at the fan's `TMR:MAX`). (1) ~~The fan's DP 22 may read back `cancel` while a timer is running~~: closed in S1, it reads
