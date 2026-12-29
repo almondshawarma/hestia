@@ -1,0 +1,64 @@
+# The `house` plugin
+
+Lets your own Claude find, borrow and log the house's parts and tools. Every change is saved under your name.
+
+**You need:** a computer with [Claude Code](https://code.claude.com/docs/en/overview) and Tailscale on it, both signed
+in as you. The house admin sends you the server name and makes your Part-DB account.
+
+## Set it up (about 10 minutes)
+
+**1. Sign in to Part-DB.** Open `https://<server name>:9443` with Tailscale on. Use the name and temporary password you
+were given. It takes you to your settings: under **Change password**, set your own.
+
+**2. Make a token for your Claude.** On the same page (person icon at the top right, then **User settings**), scroll to
+**API tokens** and press **Create new API token**:
+- Name: `claude`
+- Access level: change it from Read-Only to **Edit**
+- Expiration date: leave it at one year
+
+The token starts with `tcp_` and is shown only once. Copy it now, and don't send it to anyone.
+
+**3. Add the plugin.** In a terminal, with your server name in place of `<server name>`:
+```
+claude update
+claude plugin marketplace add almondshawarma/hestia
+claude plugin install house@hestia --config host=<server name>
+```
+
+**4. Give it the token.** Start Claude with `claude`, then type:
+```
+/plugin configure house@hestia
+```
+Paste the token there. Not into the chat.
+
+**5. Turn on updates.** Type `/plugin`, open **Marketplaces**, choose `hestia` and turn on auto-update.
+
+**6. Try it.** Start Claude again and ask: *"What tools do we have in the house?"*
+
+**From your phone:** start Claude on your computer, type `/remote-control`, and open the session in the Claude app. The
+computer has to stay awake. The normal chat in the Claude app can't reach the house.
+
+## Good to know
+
+- **Your changes are real, and everyone sees them.** Part-DB keeps a history with names.
+- **Claude asks before it uses a tool. For deleting, keep it that way:** don't choose "don't ask again" there. To make
+  sure, type `/permissions`, open **Ask** and add `mcp__plugin_house_part-db__delete_*`.
+- **Deleted something by mistake?** Tell the house admin soon. It can come back from an hourly copy. Don't use Part-DB's
+  own undo for that.
+- "Not logged" doesn't mean we don't have it. The list is still being filled in.
+- What Claude reads for you goes to Anthropic, as in any other chat.
+
+## If something doesn't work
+
+| What you see | Try |
+|---|---|
+| Part-DB doesn't open | Turn Tailscale on, on that device |
+| `part-db` says it failed or needs authentication | The token is wrong or expired. Make a new one and repeat step 4 |
+| `part-db` isn't there at all | Step 4 isn't done yet, or Claude needs a restart |
+| "Access denied" | That's not something roommates can do. Ask the house admin |
+
+**To remove it:** `claude plugin uninstall house@hestia`, then delete the token in Part-DB.
+
+---
+
+*For maintainers:* raise `version` in `.claude-plugin/plugin.json` with every change here, or nobody gets it.

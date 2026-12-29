@@ -1,0 +1,29 @@
+{
+  "name": "house",
+  "version": "1.0.0",
+  "description": "Let your own Claude find, borrow and log the house's parts and tools, under your own name.",
+  "author": { "name": "Aman Sharma" },
+  "license": "MIT",
+  "userConfig": {
+    "host": {
+      "type": "string",
+      "title": "House server name",
+      "description": "The name the house admin sent you, like server.example.ts.net. No https:// in front and nothing after it.",
+      "required": true
+    },
+    "parts_token": {
+      "type": "string",
+      "title": "Your Part-DB token",
+      "description": "Make it in Part-DB under User settings. It starts with tcp_. Keep it to yourself: whoever has it can change parts under your name.",
+      "sensitive": true,
+      "required": true
+    }
+  },
+  "mcpServers": {
+    "part-db": {
+      "type": "http",
+      "url": "https://${user_config.host}:9443/mcp",
+      "headers": { "Authorization": "Bearer ${user_config.parts_token}" }
+    }
+  }
+}

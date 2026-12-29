@@ -1,0 +1,12 @@
+{
+  "name": "hestia",
+  "description": "Plugins for the people who live with Hestia.",
+  "owner": { "name": "Aman Sharma" },
+  "plugins": [
+    {
+      "name": "house",
+      "source": "./plugins/house",
+      "description": "Let your own Claude find, borrow and log the house's parts and tools."
+    }
+  ]
+}
