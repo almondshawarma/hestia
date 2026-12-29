@@ -19,6 +19,8 @@ useful when the gateway is down. It has no Channel Access client of its own.
   - `POST /api/snapshot {device}` → the gateway's `/snapshot`: the picture itself (`image/png` for
     a TV's screen, `image/jpeg` for the printer's camera) with `X-Taken-At`, or the gateway's JSON
     reason. With the gateway down: `503 control unavailable`.
+  - `GET /api/scenes` and `POST /api/scene {name}` → the gateway's `/scenes` and `/scene`: the
+    scenes this person could run, and running one as them. With the gateway down: `503`.
   - `GET /api/log` → the changelog entries this person may see. `GET /api/whoami` → login, owner.
   - `GET /watch` and `GET /api/watch` → the PV watcher, **owners only** (below).
 - `index.html`: polls `/api/pvs` every 1.5 s and renders PVs grouped by device. Writable PVs sit at
@@ -32,6 +34,10 @@ useful when the gateway is down. It has no Channel Access client of its own.
   says INVALID shows "—" instead of a stale 0. A reading that is INVALID says "was" and its last value, and
   a card whose `STAT` is INVALID says "no answer". A printer's trays are one row each. MINOR (last-known) values are tinted amber.
   "Recent commands" shows the log; hover a row for the reason. Owners get a "watcher" link in the nav.
+- **Scenes.** One button per scene above the cards, with the devices it touches. A tap asks the
+  gateway for the whole scene, never for its steps, because the gateway checks all of them before
+  any device moves. The button then says `done`, or names each step that didn't work. It's never
+  lit: a scene is something you did, not a state the house is in. No scenes for you, no section.
 - **Pictures.** A card whose device has a screen or a camera (the TV, the printer) gets a
   `SCREEN`/`CAM` bar with a button that takes one fresh picture and shows it in the card (click it
   for full size). It's drawn only for the devices the gateway lists in `snapshots`, which is empty

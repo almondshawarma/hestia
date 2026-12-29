@@ -110,6 +110,17 @@ nav{position:fixed;top:0;left:0;right:0;height:var(--nav-h);z-index:100;border-b
 .shot .cap:empty{display:none}
 .shot .cap.bad{color:#a24b57}
 .shot img{width:100%;display:block;border:1px solid var(--border);border-radius:var(--radius);cursor:zoom-in;background:var(--near-black)}
+/* scenes: several writes in one tap. A button isn't lit afterwards: a scene is something you did, not a state */
+.scenes{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:.7rem;align-items:start;margin-bottom:1.6rem}
+.scene{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);color:var(--white);cursor:pointer;
+  text-align:left;padding:.7rem .9rem;min-height:44px;font-family:var(--font-body);font-size:1rem;font-weight:400;line-height:1.35}
+.scene:hover,.scene:focus-visible{border-color:var(--amber-border);outline:none}
+.scene:active{background:rgba(232,140,42,0.15)}
+.scene:disabled{cursor:progress}
+.scene span{display:block;font-family:var(--font-mono);font-size:11px;font-weight:300;color:var(--white-dim);margin-top:.2rem;overflow-wrap:anywhere}
+.scene .res:empty{display:none}
+.scene .res.ok{color:var(--muted-teal)}
+.scene .res.bad{color:#d9b07a}
 .status{display:inline-flex;align-items:center;gap:.4rem;font-family:var(--font-mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--ash)}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--ash)}
 .status.online .dot{background:var(--muted-teal);box-shadow:0 0 8px rgba(92,138,135,.8)}
@@ -155,6 +166,11 @@ footer{border-top:1px solid var(--border);margin-top:3rem;padding:2rem}
   <div class="toolbar">
     <input id="filter" class="filter" placeholder="filter PVs — e.g. TEMP · PRINT1 · LR · NOZ" autocomplete="off">
     <span class="hint" id="pvhint"></span>
+  </div>
+  <div id="scenesection" hidden>
+    <div class="section-label">Scenes</div>
+    <div class="scenes" id="scenes"></div>
+    <div class="empty" id="sceneerr" hidden></div>
   </div>
   <div id="areas"></div>
   <div class="empty" id="empty" hidden>No PVs reachable. Is the gateway running, and an IOC behind it?</div>
@@ -543,6 +559,56 @@ async function loadLog(){
   document.getElementById('logsection').hidden = rows.length === 0;
 }
 loadLog(); setInterval(loadLog, 5000);
+
+// Scenes: named lists of writes that the gateway runs as you (it lists only those you could run).
+// It checks every step before any moves, so this asks for the scene, never for its steps.
+const sceneBtns = {};   // name -> button; kept across reloads, so its last result stays
+const shortPV = pv => pv.split(':').slice(2).filter(p => p !== 'VAL').join(' ');   // "FAN1 PWR", "SW LIGHT"
+function sceneButton(name){
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'scene';
+  const title = document.createElement('b'), what = document.createElement('span'), res = document.createElement('span');
+  title.style.fontWeight = 'inherit'; res.className = 'res'; res.setAttribute('role', 'status');
+  b.append(title, what, res);
+  const say = (text, cls) => { res.textContent = text; res.className = 'res ' + cls; };
+  b.addEventListener('click', async () => {
+    b.disabled = true; say('running…', '');
+    try{
+      const r = await fetch('/api/scene', {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({name})});
+      const j = await r.json().catch(() => ({}));
+      const at = new Date().toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
+      const missed = (j.steps || []).filter(s => s.verdict !== 'confirmed' && s.verdict !== 'sent');
+      if (j.ok) say(`done ${at}`, 'ok');
+      else if (missed.length){
+        const why = {};                             // the steps that share a reason share a line
+        for (const s of missed) (why[s.error || s.verdict] ??= []).push(shortPV(s.pv));
+        say(`${j.verdict === 'failed' ? 'nothing worked' : 'partly done'} ${at}. `
+          + Object.entries(why).map(([w, pvs]) => `${pvs.join(', ')}: ${w}`).join('; '), 'bad');
+      }
+      else say(`not run: ${j.error || `HTTP ${r.status}`}`, 'bad');
+    }catch(e){ say(`no answer, so check the devices: ${e.message}`, 'bad'); }
+    b.disabled = false;
+    tick(); loadLog();
+  });
+  b._title = title; b._what = what;
+  return (sceneBtns[name] = b);
+}
+async function loadScenes(){
+  let j;
+  try { const r = await fetch('/api/scenes', {cache:'no-store'}); if (!r.ok) return; j = await r.json(); } catch { return; }
+  const btns = (j.scenes || []).map(s => {
+    const b = sceneBtns[s.name] || sceneButton(s.name);
+    b._title.textContent = s.title;
+    b._what.textContent = [...new Set(s.pvs.map(pv => shortPV(pv).replace(/^(?!SW )(\S+) .*/, '$1')))].join(', ');
+    return b;
+  });
+  const box = document.getElementById('scenes');
+  if (btns.length !== box.children.length || btns.some((b, i) => b !== box.children[i])) box.replaceChildren(...btns);
+  const err = document.getElementById('sceneerr');       // a bad edit of scenes.yaml: say so, don't just vanish
+  err.hidden = !j.error; err.textContent = j.error ? `Scenes are off until this is fixed: ${j.error}` : '';
+  document.getElementById('scenesection').hidden = btns.length === 0 && !j.error;
+}
+loadScenes(); setInterval(loadScenes, 30000);
 
 // Who am I? The server filters PVs itself (rooms are private to owners); this only labels the
 // view and decides whether to embed Grafana, which only owners can reach on the tailnet.

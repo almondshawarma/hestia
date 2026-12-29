@@ -173,8 +173,8 @@ sign-off.
   half done 2026-12-06:** a remote on set the fan's own timer, `TMR:RBV` = 6 h, and a remote cancel
   was refused. Still to do: the buttons and app with Hestia stopped (D10).
 
-**Not in this PR.** The web dashboard has no scene button yet (Discord `/scene` and the MCP's
-`run_scene` do); `deploy/` has no services for the two IOCs or the scheduler (Aman deploys).
+**Not in this PR.** ~~The web dashboard has no scene button yet~~: added 2026-12-29 (`GET /api/scenes`,
+`POST /api/scene`, both passed to the gateway); `deploy/` has no services for the two IOCs or the scheduler (Aman deploys).
 
 **Open risks.** (0) This fan's timer tops out at 6 h, so the safe-state timer is 6 h, not the
 8 h default (the IOC caps it at the fan's `TMR:MAX`). (1) ~~The fan's DP 22 may read back `cancel` while a timer is running~~: closed in S1, it reads

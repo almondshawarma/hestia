@@ -135,6 +135,12 @@ class Handler(BaseHTTPRequestHandler):
                 except GatewayDown:
                     code, body = 503, {"entries": [], "error": "control unavailable"}
                 return self._json(body, code)
+            if path == "/api/scenes":
+                try:
+                    code, body = gateway("GET", "/scenes", login)
+                except GatewayDown:
+                    code, body = 503, {"scenes": [], "error": "control unavailable"}
+                return self._json(body, code)
             if path == "/api/watch":
                 return self._watch(login)
             if path == "/watch":
@@ -192,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path.rstrip("/")
-        if path not in ("/api/put", "/api/snapshot"):
+        if path not in ("/api/put", "/api/snapshot", "/api/scene"):
             return self.send_error(404)
         try:
             n = int(self.headers.get("Content-Length", "0"))
@@ -207,9 +213,10 @@ class Handler(BaseHTTPRequestHandler):
             except GatewayDown:
                 return self._json({"ok": False, "verdict": "error", "error": "control unavailable"}, 503)
             return self._send(body, ctype, code, extra)
+        to, ask = (("/scene", {"name": req.get("name")}) if path == "/api/scene" else
+                   ("/write", {"pv": req.get("pv"), "value": req.get("value")}))
         try:
-            code, body = gateway("POST", "/write", login_of(self.headers),
-                                 {"pv": req.get("pv"), "value": req.get("value")})
+            code, body = gateway("POST", to, login_of(self.headers), ask)
         except GatewayDown:
             return self._json({"ok": False, "verdict": "error", "error": "control unavailable"}, 503)
         return self._json(body, code)
