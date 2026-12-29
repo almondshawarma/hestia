@@ -15,6 +15,9 @@ Schedules live in the same file as the scenes (HESTIA_SCENES, default scenes/sce
 gateway's policy. A run that comes due more than GRACE_S late (the Obelisk was down) is skipped, not
 run late: a fan switching on at 04:00 is worse than a missed scene.
 
+`at` is in HESTIA_TZ (a name such as Europe/Paris), or without it the machine's own time zone, which
+on a server is often UTC.
+
     HESTIA_GW_SECRET_SCHED=... HESTIA_GATEWAY_URL=http://127.0.0.1:8098 python scenes/scheduler.py
     python scenes/scheduler.py --check       # validate the file, print the next runs, exit
 """

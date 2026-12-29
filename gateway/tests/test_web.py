@@ -12,6 +12,7 @@ import urllib.request
 import pytest
 
 import gateway
+import scenes
 from conftest import REPO, SECRETS, catalog, free_port
 
 
@@ -138,3 +139,45 @@ def test_watcher_is_read_only():
     src = (REPO / "web" / "pvdash" / "watch.html").read_text(encoding="utf-8")
     assert "/api/put" not in src and "POST" not in src and "<input" in src   # the one input: the filter
     assert src.count("<input") == 1 and "<select" not in src
+
+
+SCENES = """
+scenes:
+  movie:
+    title: Movie night
+    steps: [{pv: HES:LR:SW:LIGHT:VAL, value: 0}, {pv: HES:LR:TV1:PWR:VAL, value: 1}]
+  bedtime:
+    steps: [{pv: HES:RMB:GLOBE1:PWR:VAL, value: 0}]
+"""
+
+
+def test_scene_buttons_ask_the_gateway_as_this_person(web_over_gateway, tmp_path):
+    """The page gets only the scenes this person could run, and one tap is one scene, run by the
+    gateway as them (devices-and-scenes.md D6, D7). No device here, so every step is named as failed."""
+    gw, srv, wport = web_over_gateway
+    path = tmp_path / "scenes.yaml"
+    path.write_text(SCENES, encoding="utf-8")
+    gw.scenes = scenes.SceneBook(path, gw.catalog)
+
+    def names(login):
+        return [s["name"] for s in _get(wport, "/api/scenes", login)[1]["scenes"]]
+    assert names("olive@example") == ["movie", "bedtime"]
+    assert names("rami@example") == names(None) == ["movie"]       # bedtime is another room's
+
+    before = gw.log.count()
+    code, body = _get(wport, "/api/scene", "rami@example", {"name": "bedtime"})
+    assert code == 404 and body["verdict"] == "refused" and gw.log.count() == before
+
+    code, body = _get(wport, "/api/scene", "rami@example", {"name": "movie"})
+    assert code == 200 and body["verdict"] == "failed"
+    assert [(s["pv"], s["error"]) for s in body["steps"]] == [
+        ("HES:LR:SW:LIGHT:VAL", "device offline"), ("HES:LR:TV1:PWR:VAL", "device offline")]
+    entries = _get(wport, "/api/log", "rami@example")[1]["entries"]
+    assert len(entries) == 2 and {(e["person"], e["frontend"]) for e in entries} == {("rami", "web:scene:movie")}
+
+    srv.shutdown()
+    srv.server_close()                                             # the gateway is gone
+    t0 = time.monotonic()
+    assert _get(wport, "/api/scenes", "rami@example")[0] == 503
+    code, body = _get(wport, "/api/scene", "rami@example", {"name": "movie"})
+    assert code == 503 and body["error"] == "control unavailable" and time.monotonic() - t0 < 4.0
