@@ -59,4 +59,4 @@ If the printer is using another tray than the approved one, it says so at once a
 HESTIA_DISCORD_TOKEN=... HESTIA_GW_SECRET_BOT=... HESTIA_GATEWAY_URL=http://127.0.0.1:8098 \
 HESTIA_POLICY=bots/policy.yaml python bots/hestia_bot.py
 ```
-Set `HESTIA_GUILD_ID` to your server id for instant slash-command sync (global sync can take ~1 h).
+The slash commands are sent to Discord every time it starts. If one is missing, restart Discord.

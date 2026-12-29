@@ -31,7 +31,6 @@ from policy import Policy  # noqa: E402
 from print_cards import PrintButton, StopButton, describe_printer, post_cards, stop_view  # noqa: E402
 
 TOKEN = os.environ.get("HESTIA_DISCORD_TOKEN", "")
-GUILD_ID = os.environ.get("HESTIA_GUILD_ID")  # optional: instant slash-command sync to one guild
 POLICY = Policy()
 GW = GatewayClient("bot")
 DOWN = "⚠️ Control is unavailable right now (the gateway is down). Wall switches still work by hand."
@@ -148,10 +147,7 @@ async def on_ready():
     global _card_task
     if PRINT_CHANNEL and _card_task is None:
         _card_task = asyncio.create_task(post_cards(client, GW, int(PRINT_CHANNEL)))
-    if GUILD_ID:
-        await tree.sync(guild=discord.Object(id=int(GUILD_ID)))
-    else:
-        await tree.sync()
+    await tree.sync()           # not guild=...: that sends only commands declared for one guild, and none are
     print(f"[hestia-bot] ready as {client.user}; gateway {GW.url.geturl()}"
           f"{'' if GW.secret else ' (HESTIA_GW_SECRET_BOT unset: the gateway will refuse us)'}",
           flush=True)
