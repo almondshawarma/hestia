@@ -58,7 +58,7 @@ SILENT_S = 25.0     # no answer for this long: every reading goes INVALID. Under
 TRAYS = 4           # one CANVAS unit. Numbered from 1, as on the printer's screen; the printer counts from 0
 TRAY_POLL_S = 30.0  # what's in them is a request of its own (P13: never within POLL_S of another)
 TRAY_WAIT_S = 8.0   # its answer has this long, so a lost one can't silence the readings above
-UPLOAD_S = 600.0    # TBD: 0.2 MB took 2 s; nobody has timed a big one (a 7 h print is 38 MB)
+UPLOAD_S = 120.0    # 40 MB took 9 s; the largest file allowed (134 MB) would take 30, times 4 for bad Wi-Fi
 BLINK_S = 20.0      # the light blinks this long before a start moves anything (design, §5)
 SEND_S = 15.0       # how long to wait for the printer to answer the start command
 
