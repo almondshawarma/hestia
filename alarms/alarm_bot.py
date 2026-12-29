@@ -143,8 +143,8 @@ def message_body(title: str, message: str, severity: str, image: bytes | None,
 
 
 def post(url: str, headers: dict, title: str, message: str, severity: str,
-         image: bytes | None = None, ping: str | None = None) -> None:
-    """Send it; print the outcome, never raise. If a post with a picture fails (the bot may lack
+         image: bytes | None = None, ping: str | None = None) -> bool:
+    """Send it -> did it go; print the outcome, never raise. If a post with a picture fails (the bot may lack
     Attach Files in that channel), the text goes out without it: the words matter more."""
     line = f"[{severity.upper()}] {title} — {message}"
     for img in ([image, None] if image else [None]):
@@ -153,10 +153,11 @@ def post(url: str, headers: dict, title: str, message: str, severity: str,
         try:
             urllib.request.urlopen(req, timeout=10).close()
             print(f"[alarms] notified{' (with picture)' if img else ''}: {line}", flush=True)
-            return
+            return True
         except Exception as exc:  # noqa: BLE001
             print(f"[alarms] Discord post{' with picture' if img else ''} failed ({exc!r}): {line}",
                   flush=True)
+    return False
 
 
 class DiscordNotifier:
@@ -178,11 +179,12 @@ class DiscordNotifier:
 class BotNotifier:
     """Posts alerts with a *bot token* via the Discord REST API (no gateway session, so it won't
     clash with the control bot's gateway connection). Resolves the target channel by name within a
-    guild, or takes an explicit channel id."""
+    guild, or takes an explicit channel id. What can't be posted there goes to `backup`, if given."""
     API = "https://discord.com/api/v10"
 
-    def __init__(self, token: str, guild_id: str = "", channel: str = "alerts", channel_id: str = ""):
-        self.token = token
+    def __init__(self, token: str, guild_id: str = "", channel: str = "alerts", channel_id: str = "",
+                 backup=None):
+        self.token, self.backup = token, backup
         self.channel_id = channel_id or self._resolve(guild_id, channel)
         if self.channel_id:
             print(f"[alarms] posting to channel {self.channel_id} (#{channel})", flush=True)
@@ -214,9 +216,11 @@ class BotNotifier:
         if not self.channel_id:
             print(f"[alarms] (no channel) [{severity.upper()}] {title} — {message}", flush=True)
             return
-        post(f"{self.API}/channels/{self.channel_id}/messages",
-             {"Authorization": f"Bot {self.token}", "User-Agent": "hestia-alarms/0.1"},
-             title, message, severity, image, ping)
+        went = post(f"{self.API}/channels/{self.channel_id}/messages",
+                    {"Authorization": f"Bot {self.token}", "User-Agent": "hestia-alarms/0.1"},
+                    title, message, severity, image, ping)
+        if not went and self.backup:
+            self.backup.send(title, message, severity, image, ping)
 
 
 def make_notifier(dry_run: bool):
@@ -230,6 +234,15 @@ def make_notifier(dry_run: bool):
                            channel=os.environ.get("HESTIA_ALERTS_CHANNEL", "alerts"),
                            channel_id=os.environ.get("HESTIA_ALERTS_CHANNEL_ID", ""))
     return DiscordNotifier("", dry_run=True)
+
+
+def make_print_notifier(alerts, dry_run: bool):
+    """Where "print ended" goes: the channel with the print cards, if there is one, so the alarm channel
+    keeps only alarms. A printer fault is a rule of its own (printer-exception), and stays there."""
+    token, channel = os.environ.get("HESTIA_DISCORD_TOKEN", ""), os.environ.get("HESTIA_PRINT_CARDS_CHANNEL_ID", "")
+    if dry_run or not (token and channel):
+        return alerts
+    return BotNotifier(token, channel="prints", channel_id=channel, backup=alerts)
 
 
 class GatewayWatch:
@@ -382,6 +395,7 @@ def main() -> None:
     if not rules:
         raise SystemExit(f"[alarms] no valid rules in {args.config}")
     notifier = make_notifier(args.dry_run)
+    print_notifier = make_print_notifier(notifier, args.dry_run)
 
     from caproto.threading.client import Context
     ctx = Context()
@@ -416,7 +430,7 @@ def main() -> None:
                 notifier.send(rule.name, f"{rule.message} ({rule.pv} = {value})", rule.severity)
             elif edge == "clear" and args.recover:
                 notifier.send(f"{rule.name} cleared", f"{rule.pv} = {value}", "info")
-        tell_job_ends(jobs, read_value, now, notifier, gw)
+        tell_job_ends(jobs, read_value, now, print_notifier, gw)
         if watch:
             note = watch.step(now)
             if note:
