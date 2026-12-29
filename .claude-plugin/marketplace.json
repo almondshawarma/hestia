@@ -6,7 +6,7 @@
     {
       "name": "house",
       "source": "./plugins/house",
-      "description": "Let your own Claude find, borrow and log the house's parts and tools, read the shared manuals, and point you to the house's web pages."
+      "description": "Let your own Claude find, borrow and log the house's parts and tools, read the shared manuals, keep the groceries and shopping lists, and point you to the house's web pages."
     }
   ]
 }
