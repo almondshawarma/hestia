@@ -211,7 +211,7 @@ services:
     image: hestia/bot:latest
     restart: unless-stopped
     network_mode: host
-    env_file: [./.env]              # HESTIA_DISCORD_TOKEN, HESTIA_GW_SECRET_BOT (+ HESTIA_GUILD_ID)
+    env_file: [./.env]              # HESTIA_DISCORD_TOKEN, HESTIA_GW_SECRET_BOT
     environment:
       HESTIA_GATEWAY_URL: "http://127.0.0.1:8098"
       HESTIA_POLICY: "/app/policy.yaml"

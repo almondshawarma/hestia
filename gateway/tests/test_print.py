@@ -1094,6 +1094,32 @@ def test_slash_printer_offers_stop_before_the_picture(monkeypatch, tmp_path):
     assert order[:2] == [["printstop:ask:t-1"], "camera"] and "No picture: timed out" in order[2]
 
 
+def test_discord_is_told_about_every_command(monkeypatch, tmp_path):
+    """/printer is the only way to a Stop button for a print started at the touchscreen. It was missing
+    on 2026-12-28: with a server id set, the bot sent the commands of that server, and there were none."""
+    card_module()
+    (tmp_path / "policy.yaml").write_text("{}", encoding="utf-8")
+    for k, v in {"HESTIA_BOT_MESSAGE_CONTENT": "0", "HESTIA_GUILD_ID": "1", "HESTIA_PRINT_CARDS_CHANNEL_ID": "2"}.items():
+        monkeypatch.setenv(k, v)
+    import policy
+    from discord import app_commands
+    monkeypatch.setattr(policy.Policy.__init__, "__defaults__", (str(tmp_path / "policy.yaml"),))
+    monkeypatch.delitem(sys.modules, "hestia_bot", raising=False)
+    import hestia_bot as hb
+    monkeypatch.delitem(sys.modules, "hestia_bot")                          # this one has /printer; the next needn't
+    sent = []
+
+    async def sync(tree, *, guild=None):
+        sent.append({c.name for c in tree.get_commands(guild=guild)})
+
+    async def cards(*_a):
+        pass
+    monkeypatch.setattr(app_commands.CommandTree, "sync", sync)
+    monkeypatch.setattr(hb, "post_cards", cards)
+    asyncio.run(hb.on_ready())
+    assert sent == [{"pv-get", "pv-set", "control", "scene", "status", "log", "printer"}]
+
+
 # --- the whole path, over Channel Access, against the sim printer -----------------------------------------------------
 @pytest.mark.devices
 def test_the_whole_path_against_the_sim_ioc(live, cam):
