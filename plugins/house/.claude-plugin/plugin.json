@@ -1,7 +1,7 @@
 {
   "name": "house",
-  "version": "1.2.0",
-  "description": "Let your own Claude find, borrow and log the house's parts and tools, read the shared manuals, and point you to the house's web pages.",
+  "version": "1.3.0",
+  "description": "Let your own Claude find, borrow and log the house's parts and tools, read the shared manuals, keep the groceries and shopping lists, and point you to the house's web pages.",
   "author": { "name": "Aman Sharma" },
   "license": "MIT",
   "userConfig": {
@@ -20,8 +20,15 @@
     },
     "house_token": {
       "type": "string",
-      "title": "Your house token (for manuals)",
+      "title": "Your house token (for manuals and groceries)",
       "description": "The same token you use for Hestia. Leave it empty if you don't have one yet: parts still work.",
+      "sensitive": true,
+      "required": false
+    },
+    "grocy_key": {
+      "type": "string",
+      "title": "Your Grocy key (for groceries)",
+      "description": "Make it in Grocy: the wrench at the top right, then Manage API keys. Leave it empty if you don't have one yet: everything else still works.",
       "sensitive": true,
       "required": false
     }
@@ -35,7 +42,10 @@
     "house": {
       "type": "http",
       "url": "https://${user_config.host}:9099/mcp",
-      "headers": { "Authorization": "Bearer ${user_config.house_token}" }
+      "headers": {
+        "Authorization": "Bearer ${user_config.house_token}",
+        "X-Grocy-Key": "${user_config.grocy_key}"
+      }
     }
   }
 }

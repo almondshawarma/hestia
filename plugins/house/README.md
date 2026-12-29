@@ -1,12 +1,12 @@
 # The `house` plugin
 
-Lets your own Claude find, borrow and log the house's parts and tools, and look things up in the shared manuals. Every
-change is saved under your name. It also knows the addresses of the house's web pages, so you can ask it for them.
+Lets your own Claude find, borrow and log the house's parts and tools, look things up in the shared manuals, and
+keep the groceries and shopping lists. Every change is saved under your name. It also knows the addresses of the house's web pages, so you can ask it for them.
 
 **You need:** a computer with [Claude Code](https://code.claude.com/docs/en/overview) and Tailscale on it, both signed
-in as you. The house admin sends you the server name and makes your Part-DB account.
+in as you. The house admin sends you the server name and makes your Part-DB and Grocy accounts.
 
-## Set it up (about 10 minutes)
+## Set it up (about 15 minutes)
 
 **1. Sign in to Part-DB.** Open `https://<server name>:9443` with Tailscale on. Use the name and temporary password you
 were given. It takes you to your settings: under **Change password**, set your own.
@@ -44,7 +44,15 @@ Paste the token there. Not into the chat.
 
 Then type `/plugin configure house@hestia` again and paste it under **Your house token**.
 
-**7. Try it.** Start Claude again and ask: *"What tools do we have in the house?"* and *"Which manuals are shared?"*
+**7. Add the groceries.** You need a Grocy account from the house admin.
+1. Sign in at `https://<server name>:9103`. Press the person icon at the top right, then **Change password**, and set
+   your own. It then says "You are not allowed to view this page". That's a quirk: the new password is saved.
+2. Press the wrench at the top right, then **Manage API keys**, then **Add** and **OK**. Copy the long
+   key.
+3. Type `/plugin configure house@hestia` once more and paste it under **Your Grocy key**.
+
+**8. Try it.** Start Claude again and ask: *"What tools do we have in the house?"*, *"Which manuals are shared?"* and
+*"What's on the shopping list?"*
 
 ## The pages, without Claude
 
@@ -57,9 +65,13 @@ which knows you from Tailscale. Change the temporary ones the first time you sig
 | Part-DB | `https://<server name>:9443` | Parts and tools |
 | Paperless | `https://<server name>:9101` | Shared documents, and your own |
 | Calibre | `https://<server name>:9102` | Books to read or download |
+| Grocy | `https://<server name>:9103` | Groceries and shopping lists |
 
 **In Paperless,** only you and the house admin see what you upload. Add the tag `household` to share it with the whole
 house, including everyone's Claude.
+
+**In Grocy,** there's one shopping list for the house and one for each person. Everyone can see and change all of them. You
+can add places and units there, but only the house admin can change or delete them, so those buttons do nothing for you.
 
 ## Borrow from your phone, without Claude
 
@@ -79,6 +91,8 @@ computer has to stay awake. The normal chat in the Claude app can't reach the ho
   sure, type `/permissions`, open **Ask** and add `mcp__plugin_house_part-db__delete_*`.
 - **Deleted something by mistake?** Tell the house admin soon. It can come back from an hourly copy. Don't use Part-DB's
   own undo for that.
+- **Deleting a product in Grocy erases its stock and history too.** If you only used it up, log that instead. Grocy can't
+  undo a delete, but the house admin can put it back from an hourly copy.
 - "Not logged" doesn't mean we don't have it. The list is still being filled in.
 - **Manuals:** you can look up and read what's been shared, and nothing else. Missing one? Ask the house admin to share it.
 - The server notes who opened which document, but not what you asked.
@@ -92,9 +106,10 @@ computer has to stay awake. The normal chat in the Claude app can't reach the ho
 | `part-db` says it failed or needs authentication | The token is wrong or expired. Make a new one and repeat step 4 |
 | `part-db` isn't there at all | Step 4 isn't done yet, or Claude needs a restart |
 | `house` fails or says "unauthorized" | The house token is wrong, or the admin hasn't added its hash yet. Tailscale must be signed in as you |
+| Groceries say there's no key, or it isn't accepted | Do step 7 again with a new key |
 | "Access denied" | That's not something roommates can do. Ask the house admin |
 
-**To remove it:** `claude plugin uninstall house@hestia`, then delete the token in Part-DB.
+**To remove it:** `claude plugin uninstall house@hestia`, then delete the token in Part-DB and the key in Grocy.
 
 ---
 
