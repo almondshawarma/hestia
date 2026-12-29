@@ -1,7 +1,7 @@
 {
   "name": "house",
-  "version": "1.0.0",
-  "description": "Let your own Claude find, borrow and log the house's parts and tools, under your own name.",
+  "version": "1.1.0",
+  "description": "Let your own Claude find, borrow and log the house's parts and tools, and read the shared manuals.",
   "author": { "name": "Aman Sharma" },
   "license": "MIT",
   "userConfig": {
@@ -17,6 +17,13 @@
       "description": "Make it in Part-DB under User settings. It starts with tcp_. Keep it to yourself: whoever has it can change parts under your name.",
       "sensitive": true,
       "required": true
+    },
+    "house_token": {
+      "type": "string",
+      "title": "Your house token (for manuals)",
+      "description": "The same token you use for Hestia. Leave it empty if you don't have one yet: parts still work.",
+      "sensitive": true,
+      "required": false
     }
   },
   "mcpServers": {
@@ -24,6 +31,11 @@
       "type": "http",
       "url": "https://${user_config.host}:9443/mcp",
       "headers": { "Authorization": "Bearer ${user_config.parts_token}" }
+    },
+    "house": {
+      "type": "http",
+      "url": "https://${user_config.host}:9099/mcp",
+      "headers": { "Authorization": "Bearer ${user_config.house_token}" }
     }
   }
 }

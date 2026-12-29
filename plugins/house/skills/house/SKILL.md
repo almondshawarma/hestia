@@ -1,6 +1,6 @@
 ---
 name: house
-description: Find, borrow, return and log the house's shared electronics parts and tools (the `part-db` tools), and check what's there before anyone buys something. Use whenever someone is building, fixing or planning something ("what do I need for", "do we have a", "where is the", "can this take 5 V", "how much torque"), is about to buy a part or a tool, borrows or returns something ("I'm taking the", "I'm done with the"), adds something of their own, or wants to move, count, flag or delete a part. Also when they want a light, fan or other device in the house changed (`hestia`, if it's connected).
+description: Find, borrow, return and log the house's shared electronics parts and tools (the `part-db` tools), look things up in the house's shared manuals (the `house` tools), and check what's there before anyone buys something. Use whenever someone is building, fixing or planning something ("what do I need for", "do we have a", "where is the", "can this take 5 V", "how much torque", "what does this setting do", "how do I change the"), is about to buy a part or a tool, borrows or returns something ("I'm taking the", "I'm done with the"), adds something of their own, or wants to move, count, flag or delete a part. Also when they want a light, fan or other device in the house changed (`hestia`, if it's connected).
 ---
 
 # House
@@ -9,7 +9,8 @@ You act for one person, and every change is recorded under their name. Everyone 
 part. If a tool refuses, say why and stop. Don't look for another way.
 
 If the `part-db` tools are missing or fail, say so. Don't fill the gap from memory. The usual causes are Tailscale
-being off or an expired token.
+being off or an expired token. If only the `house` tools are missing, that person hasn't added their house token yet
+(step 6 of the setup page). Parts still work.
 
 ## Before suggesting a purchase
 
@@ -31,8 +32,9 @@ applies to.
 
 - **Parts:** the datasheet is on the part (`get_attachment_content`). For a small board, check both the chip and the
   board.
-- **Tools:** use a number saved on the tool only if it names its page. A link to a manual may not open for you, so
-  suggest looking in the manual itself.
+- **Tools:** search the shared manuals (`find_reading`), then read the page itself (`read_pages`). Check that the
+  manual is for the model they have, which is on the tool's entry in Part-DB. If two manuals could fit, ask which one
+  they have. Without a shared manual, use a number saved on the tool only if it names its page.
 - **Can't find the page?** Say so and give no number. Never use a similar model's, or one you remember.
 
 ## Changing parts

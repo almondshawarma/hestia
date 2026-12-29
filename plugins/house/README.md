@@ -1,6 +1,7 @@
 # The `house` plugin
 
-Lets your own Claude find, borrow and log the house's parts and tools. Every change is saved under your name.
+Lets your own Claude find, borrow and log the house's parts and tools, and look things up in the shared manuals. Every
+change is saved under your name.
 
 **You need:** a computer with [Claude Code](https://code.claude.com/docs/en/overview) and Tailscale on it, both signed
 in as you. The house admin sends you the server name and makes your Part-DB account.
@@ -33,7 +34,17 @@ Paste the token there. Not into the chat.
 
 **5. Turn on updates.** Type `/plugin`, open **Marketplaces**, choose `hestia` and turn on auto-update.
 
-**6. Try it.** Start Claude again and ask: *"What tools do we have in the house?"*
+**6. Add the manuals.** They need a second token, the house token.
+- **Already using Hestia with your Claude?** It's the same token.
+- **If not,** make one on your computer (this needs Python):
+  ```
+  python -c "import secrets,hashlib;t=secrets.token_urlsafe(32);print('token (keep):',t);print('hash (send):',hashlib.sha256(t.encode()).hexdigest())"
+  ```
+  Send only the **hash** to the house admin. The token stays with you.
+
+Then type `/plugin configure house@hestia` again and paste it under **Your house token**.
+
+**7. Try it.** Start Claude again and ask: *"What tools do we have in the house?"* and *"Which manuals are shared?"*
 
 ## Borrow from your phone, without Claude
 
@@ -54,6 +65,8 @@ computer has to stay awake. The normal chat in the Claude app can't reach the ho
 - **Deleted something by mistake?** Tell the house admin soon. It can come back from an hourly copy. Don't use Part-DB's
   own undo for that.
 - "Not logged" doesn't mean we don't have it. The list is still being filled in.
+- **Manuals:** you can look up and read what's been shared, and nothing else. Missing one? Ask the house admin to share it.
+- The server notes who opened which document, but not what you asked.
 - What Claude reads for you goes to Anthropic, as in any other chat.
 
 ## If something doesn't work
@@ -63,6 +76,7 @@ computer has to stay awake. The normal chat in the Claude app can't reach the ho
 | Part-DB doesn't open | Turn Tailscale on, on that device |
 | `part-db` says it failed or needs authentication | The token is wrong or expired. Make a new one and repeat step 4 |
 | `part-db` isn't there at all | Step 4 isn't done yet, or Claude needs a restart |
+| `house` fails or says "unauthorized" | The house token is wrong, or the admin hasn't added its hash yet. Tailscale must be signed in as you |
 | "Access denied" | That's not something roommates can do. Ask the house admin |
 
 **To remove it:** `claude plugin uninstall house@hestia`, then delete the token in Part-DB.
