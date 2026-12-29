@@ -423,7 +423,7 @@ server's `deploy/.env`, and off without it:
 | 3 | **Pass.** Tray 1 as approved, light blinked, start confirmed 38 s after the tap, pictures at 10 %, first layer and 50 %, the touchscreen's words matched from heating to printing, finished at 100 % in 17 min, and the record and message name the requester. By caliper the cube is 20.05 × 20.04 mm and 20.00 mm tall |
 | 4 | **Done:** 40 MB in 9 s (Q3) |
 | 5 | **Pass, 3 of 3** (check 1): three cubes from three prompts, each approved with one tap. Confirmed starts 38, 39 and 34 s after the tap; 17, 19 and 18 min with heating and leveling; tray 1 and three pictures each time. The third ran on the 2 min upload limit, and its finished message came to the print cards' channel with a picture and a ping. Three of three is a short record: at 95 % confidence it only says that at least 37 % of prints would work |
-| 6 | Open |
+| 6 | **Done:** Aman told the residents, 2026-12-28 |
 
 **Seen on the way:** `printer: ready` with a finished cube still on the plate. The printer can't sense it, so the
 picture and the person who taps are the only check (P2). And the stub of the stopped cube, black on a black
