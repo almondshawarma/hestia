@@ -93,8 +93,8 @@ class Person:
 
 UNKNOWN = Person("unknown")
 # Front-ends that are a program, not a way for people to come in: they act as themselves and are
-# logged by their own name. The alarm bot may take pictures of shared areas (for "print finished")
-# and nothing else: Gateway.write and run_scene refuse it.
+# logged by their own name. The alarm bot may take pictures of shared areas (for "print finished"),
+# say how a print ended (prints.py), and nothing else: Gateway.write and run_scene refuse it.
 SERVICES = {"alarms": Person("alarms")}
 
 

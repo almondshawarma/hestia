@@ -3,7 +3,7 @@
 
 Tools: list_pvs, describe, get_pv, get_history (from InfluxDB), set_pv, tv_screenshot, snapshot,
 printer_status, list_scenes, run_scene; and print_prepare, print_submit, print_jobs where HESTIA_MCP_PRINT=1 (a
-gateway with print jobs on: the simulated printer only, for now). Every read and write goes
+gateway with print jobs on). Every read and write goes
 through the write gateway (gateway/) under the person's own token, so the model sees and controls
 exactly what that person could from the web or Discord: the same policy, pacing, readback and
 changelog. The model proposes; the gateway disposes. Authorization never lives here.
@@ -56,7 +56,7 @@ mcp = FastMCP(
     ),
 )
 GW = GatewayClient("mcp")
-# Print jobs are sim-only (docs/design/printer-jobs.md), so their tools aren't even listed elsewhere.
+# Off unless the gateway has print jobs on (docs/design/printer-jobs.md): then the tools aren't even listed.
 PRINT_TOOLS = os.environ.get("HESTIA_MCP_PRINT") == "1"
 NOT_ALLOWED = {"ok": False, "error": "this person hasn't let the AI act (stdio: HESTIA_MCP_ALLOW_WRITE=1; "
                                      "HTTP: the X-Hestia-Allow-Write: 1 header)"}
@@ -342,10 +342,10 @@ async def print_submit(ctx: Context, job: str, recommendation: str) -> dict:
 
 
 async def print_jobs(ctx: Context) -> dict:
-    """The house's recent print jobs and their state (prepared, waiting for approval, started,
-    stopped, expired, stale, rejected...), whether the printer is ready, what's in its trays, and the
-    presets print_prepare takes. "started" means the printer confirmed the start, not that the print is done:
-    read HES:LR:PRINT1:STAT and PROG for that."""
+    """The house's recent print jobs and their state (prepared, waiting for approval, starting, started,
+    unconfirmed, finished, stopped, failed, expired, stale, rejected, unknown), whether the printer is ready,
+    what's in its trays, and the presets print_prepare takes. "starting" can last minutes while a big file
+    uploads. "started" means it's printing: read HES:LR:PRINT1:STAT and PROG for how far it is."""
     from anyio import to_thread
     token, via, _ = who(ctx)
     try:
@@ -354,7 +354,7 @@ async def print_jobs(ctx: Context) -> dict:
         return DOWN
     keep = ("id", "name", "state", "reason", "requester", "decided_by", "preset", "material", "tray",
             "tray_color", "seconds",
-            "grams", "layers", "warnings", "created", "expires", "pictures")
+            "grams", "layers", "warnings", "created", "expires", "ended_at", "pictures")
     return {**r, "jobs": [{k: j.get(k) for k in keep} for j in r["jobs"]]} if "jobs" in r else r
 
 

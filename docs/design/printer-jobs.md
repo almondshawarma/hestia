@@ -10,7 +10,7 @@ explicit OK, given after they've seen a picture of the bed and Claude's recommen
 "arm" at the printer is optional, not required, so printing works remotely); any resident (a person
 in the policy with a room, RMA–RMD) may start a print; no limit on hours or job length; the
 residents agree to prints in the living room that nobody is standing next to. The need and the
-acceptance check below are **drafted by Claude, not yet reviewed by Aman**. Values marked
+acceptance check below were drafted by Claude and **approved by Aman on 2026-12-28**. Values marked
 **TBD (Qn)** come from the measurement session in §8.
 **Built 2026-12-27:** the print-ended message (P11, for every job; ready to deploy), and the approval
 path from `prepare` to a confirmed start **against the simulated printer only**. The review gate in §8
@@ -23,7 +23,11 @@ the sim only**; and P15, which does
 reach the real printer's readings once the IOC and the alarm bot are redeployed.
 **Measured on the real printer, 2026-12-28** ([results](printer-session.md#results-2026-12-28)): it can be
 started and stopped from the server with no tap. **The start has to name the tray, or the printer picks one.**
-The review gate in §8 still stands.
+**Review gate passed, 2026-12-28:** Aman approved the need (§1), the ten checks (§2), and three decisions:
+"can't approve by itself" is pass/fail (§4), the light blinks before a remote start (§5), and T_START is
+30 s counted from when the upload is done (Q3). This document is now the baseline: change it by PR.
+**Built after the gate, 2026-12-28:** the real start and Stop, tested against a stand-in for the printer and
+**not yet on the printer itself**. Each has its own switch, all off (§8, "Switching it on").
 **Built after the session, 2026-12-28, and deployed the same day:** what's in each tray, as PVs, on the
 dashboard and in the MCP; a word for every state seen; and, for the sim's print jobs only, a named tray
 that is checked before slicing, at the tap and by the IOC (P2).
@@ -46,7 +50,7 @@ Built from what we measured on 2026-12-06 (read-only, during someone's print):
 
 ## 1. Need and ConOps
 
-**Need (draft).** A resident, at home or away, can turn a described object into a printed part on
+**Need** (approved 2026-12-28). A resident, at home or away, can turn a described object into a printed part on
 the living-room printer from one conversation with their Claude: the house slices it with settings
 it trusts, asks them for one explicit OK with the bed in view, prints it, watches it, and tells them
 how it ended, without disturbing anyone else's print.
@@ -83,7 +87,7 @@ they get a Discord message with the final picture.
 | Filament runs out, printer error | Requester notified with the reason and a picture, within 2 min |
 | Gateway, bot or Discord down | No new starts (fail closed); running prints carry on, untouched |
 
-## 2. Acceptance check (drafted by Claude, not yet reviewed)
+## 2. Acceptance check (approved by Aman, 2026-12-28)
 
 Scripted against the sim printer unless marked otherwise.
 
@@ -130,6 +134,7 @@ Scripted against the sim printer unless marked otherwise.
 | P6 | refuse a slice outside the bed volume or above the preset's temperatures, both read from the G-code and not from the slicer's summary | catches a bad preset or model before the printer | T | A4 |
 | P7 | have the IOC execute a start only for a job id whose approval record the gateway wrote to the spool (only the gateway writes it) | an accident guard, not a security one: the router LAN holds only Hestia devices and Aman, but one of Aman's own scripts or tests pointed at the house (his laptop's CA env defaults there) could still `caput` it | T | A2 |
 | P8 | keep `NOZ:VAL`, `BED:VAL` and `SPD:VAL` disabled when starts are enabled (split control flags) | least privilege: nothing in this design needs heater setpoints, and one env var keeps a stray write from reaching them | T, I | A2 |
+| P19 | blink the chamber light for 20 s after the upload and before the start command, then check again that the printer is idle, wasn't used since the tap, and holds the approved filament. No blink, no start | someone may be lifting a part off; an upload can take minutes, and the last look was at the tap | T, D | Aman, 2026-12-28 |
 | P18 | allow the chamber light to be switched by anyone in a shared area, under its own flag (`HESTIA_PRINTER_LIGHT`) that opens nothing else on the printer | the camera sees little in the dark; the worst a wrong write does is a dark picture. **An exception to the review gate, approved by Aman 2026-12-27** | T | Aman |
 | P9 | report a start `confirmed` only from the printer's readbacks (job name, task id, state) | write-gateway R7 | T | A5 |
 | P10 | derive `STAT` from `machine_status` + `sub_status` as a fixed word list, show an unmapped code as `state:<m>/<s>`, and serve the full job name | "done" must be visible; ITER-PCDH.md on free-form STAT | T, D | A6 |
@@ -143,8 +148,8 @@ Scripted against the sim printer unless marked otherwise.
 
 ## 4. Alternatives: how the person says OK
 
-**Proposed (2026-12-27, for Aman): make "the model can't approve by itself" a gate, not a weight.** It's
-P1, a "shall": no score elsewhere can buy it back. A then fails, and the only real contest is B
+**Aman, 2026-12-28: "the model can't approve by itself" is a gate, not a weight.** It's
+P1, a "shall": no score elsewhere can buy it back. A fails it, and the only real contest is B
 against C, which differ in one criterion (dependencies): 3.85 to 3.69 with the other weights as they
 are. No choice of weights puts C ahead, so there are none left to fix. The table is kept as drafted.
 
@@ -152,20 +157,20 @@ are. No choice of weights puts C ahead, so there are none left to fix. The table
 signed in, could tap Approve. B stops a model with Hestia's own tools, not one with someone's hands.
 Only D stops both. The log and the tap's own picture would show it afterwards (risk 5, §8).
 
-Gate (pass/fail): the person can give the OK remotely, from a phone.
+Gates (pass/fail): the person can give the OK remotely, from a phone; and the model can't approve by itself.
 
-Weights, proposed by Claude, **for Aman to fix before he reads the scores:** the model can't approve
+Weights, as first proposed by Claude, before the second gate: the model can't approve
 by itself 35 % · works remotely 25 % · the log names a person 15 % · effort 15 % · fewest
 dependencies 10 %.
 
 | Option | Model can't self-approve | Remote | Attributed | Effort | Deps | **Weighted** |
 |---|---|---|---|---|---|---|
-| A. "OK" typed in chat; Claude passes it on | 1 | 5 | 2 | 5 | 5 | 3.15 |
+| A. "OK" typed in chat; Claude passes it on | 1 (fails gate) | 5 | 2 | 5 | 5 | 3.15 |
 | **B. Discord card to the person with picture, estimate, recommendation; Approve / Reject** | 5 | 4 | 5 | 3 | 3 | **4.25** |
 | C. MCP elicitation: the MCP server asks the person directly in their client | 5 | 4 | 5 | 3 | 2 | 4.15 |
 | D. A physical arm button at the printer (the earlier proposal) | 5 | 1 (fails gate) | 4 | 3 | 4 | — |
 
-**Decision (draft): B**, any resident may approve (the requester, or someone at home who can see the
+**Decision (Aman, 2026-12-28): B**, any resident may approve (the requester, or someone at home who can see the
 bed), and the log names both. **Sensitivity:** A overtakes B only if "the model can't self-approve"
 weighs under about 10 % (the rest scaled up). C is the same idea without Discord. Add it as a second
 channel if the gate passes in Claude Code and claude.ai (**TBD, Q11**: do they support elicitation?).
@@ -201,7 +206,9 @@ print, because most prints are started at the touchscreen and have no card.
   works without Hestia (a plug rated for the printer).
 - **Hands in the machine:** a remote start while someone is lifting a part off the bed: the bed and
   head move and heat with no warning. The bed picture is minutes old and nobody re-checks the one
-  taken at the tap. *Proposed, for Aman:* blink the chamber light for 20 s before the first move.
+  taken at the tap. **Aman, 2026-12-28:** the chamber light blinks for 20 s before a start (P19). It only
+  warns someone who is looking, so it isn't a protection. **A tapped start can't be called back from
+  Discord** until the printer shows the job, and then with Stop. At the printer, the power switch works.
 - **Equipment:** a print started on a part left on the bed (nozzle crash, a damaged plate);
   the wrong material for the preset. P2's picture and Claude's recommendation catch these; the person
   decides.
@@ -221,8 +228,10 @@ pause: a paused printer turns its nozzle off after 5 min but keeps the bed hot (
 | Approval | bypassed or replayed | a print nobody approved | model loop; a stray `caput` from a script | no approval record for that job | High | P1, P7: Discord identity, hash-bound, 30 min expiry, single use |
 | Bed picture | misjudged as clear | crash, failed print | thin leftover part, glare | first-layer picture | Med | person decides on the picture; first-layer check (§1) |
 | Start | not followed | job sits waiting | a screen dialog, CANVAS mapping | readback timeout | Low | `unconfirmed`, person told; Q3, Q6 |
-| Start | **prints from another tray** (seen 2026-12-28) | wrong material at the wrong temperature | no tray named, or a tray request the printer can't use: it accepts those and picks for itself | the active tray, read once the first layer has begun (before that it still shows the last job's) | High | name the tray, all three fields; compare the active tray afterwards (P2, Q6). **Sim: built 2026-12-28.** The real start command isn't |
+| Start | **prints from another tray** (seen 2026-12-28) | wrong material at the wrong temperature | no tray named, or a tray request the printer can't use: it accepts those and picks for itself | the active tray, read once the first layer has begun (before that it still shows the last job's) | High | name the tray, all three fields; compare the active tray afterwards (P2, Q6). **Built 2026-12-28**, tried on a stand-in only |
 | Tray readings | unanswered on their own | an old tray list taken as current | one lost reply (it's a separate request) | no reply in 8 s | Med | only the trays go INVALID; no start until they're back (up to 30 s) |
+| Start | its answer is lost | called failed while the printer prints, and someone starts a second | Wi-Fi; the cooldown | the readings: file name and new task id | High | once sent it's never called failed: `confirmed` or `unconfirmed`, from the readings |
+| Upload | slow, or hangs | the printer sits idle, and everyone waits | a big file on a weak link | 10 min limit (**TBD**: only 0.2 MB has been timed) | Low | refused with the reason, nothing started; the readings and Stop work meanwhile |
 | STAT map | wrong state | missed "done", false "error" | unmapped `sub_status` | raw code in `SUBSTAT` | Med | P10; unknown codes show as `state:<n>` and alarm minor |
 | IOC session | dropped | last values served as if live: "idle" long after the printer is gone, no alarms | 30 s ping missed, cooldown, printer off | no answer for 25 s | Med | P15: readings INVALID, no start; reconnect loop; P13 |
 | Model | `.scad` that loops, eats memory or reads files | the Obelisk stalls, and the house with it; a file leaks into a part | a model's mistake | the limit it hits | Med | P16 |
@@ -232,7 +241,7 @@ pause: a paused printer turns its nozzle off after 5 min but keeps the bed hot (
 | Filament | wrong material in the tray | failed print, clogged nozzle | tray set up wrong by hand | none: we trust what the tray was set to | Low | P2; the card says "set up as"; first-layer picture |
 | Slicer | different G-code than the GUI | surprise print | version drift, preset drift | G-code hash in the record | Med | pin the slicer version; presets in git |
 | Slicer | **settings silently replaced by defaults, and it reports success** (seen 2026-12-27) | wrong temperatures, cold bed, part comes loose | a preset that inherits; no build plate given | compare the settings block in the G-code with the preset | High | flattened presets; refuse a slice whose own settings block disagrees with its preset |
-| Storage on printer | fills up | upload fails | Hestia's files pile up | disk info (method 1048) | Low | delete Hestia's own files after the job |
+| Storage on printer | fills up | upload fails | Hestia's files pile up | disk info (method 1048) | Low | delete Hestia's own files after the job. **Not built:** they pile up until someone deletes them on its screen |
 | Discord | down | no approvals, no notices | outage | bot health | Low | fail closed; prints in progress unaffected |
 
 ## 6. Interfaces
@@ -241,7 +250,7 @@ pause: a paused printer turns its nozzle off after 5 min but keeps the bed hot (
 |---|---|---|
 | Gateway | `POST /print/prepare {model, kind: scad\|stl, preset, name, tray?}` → `{job, estimate, material, tray, tray_color, picture}` (`tray`, 1 to 4, may be left out when only one fits: **2026-12-28**) · `POST /print/submit {job, recommendation}` → sends the card · `POST /print/approve {job}` (bot front-end only, as the tapping person) · `GET /print/jobs` (with `trays`, or null when the printer isn't saying; **built 2026-12-27 for the sim**, with `POST /print/reject`, and `GET /print/cards` and `/print/picture` for the bot; the picture is fetched on its own, and the 30 min run from when it was taken) · `POST /snapshot {device}` (**built 2026-12-06, tests only, not deployed:** a TV's screen as PNG or a device's own camera as JPEG, one fresh frame per call, logged as `<device>:CAM`, the screenshot's rules and 30/min budget; `/screenshot` unchanged; `GET /pvs` lists the devices the person may photograph in `snapshots`; env `HESTIA_CAMERAS`). Model size cap **TBD**. Same identity, rate limit and changelog as `/write` | Aman, by PR |
 | `gateway/access.py` | **Built 2026-12-27:** `may_print` (someone with a room), and `alarms`, a front-end that acts as itself and may only take pictures of shared areas. Residents may prepare, submit and approve, and stop any job, approve and stop from the Discord bot only (**Aman, 2026-12-27**; stop **built 2026-12-28**, `POST /print/stop {task}`, no rate limit, never waits behind a start). No remote pause or resume in this version | Aman, by PR |
-| IOC (`HES:LR:PRINT1:`) | **Built 2026-12-06 (sim-tested, not deployed):** `STAT` from the CC2's codes, a fixed word list (`printer_ioc.STATES`), still a string so front-ends keep reading words (the common `:COS` enum is `ITER-PCDH.md`'s later step); new `SUBSTAT` (raw, archived), `JOB` → long string, `TASKID`. **Built and deployed 2026-12-28:** the words `preparing` and `uploading`; `TRAY1`…`TRAY4` `:STAT` (empty, loaded, in use), `:MAT` (the name set by hand), `:COLOR`, and `TRAY:ACT` (the one in the head; 0 for none, or not known: after a power cut it read 0 with `FIL` still 1), numbered as on the screen, asked every 30 s and at least 2 s from any other request (P13), with an alarm of their own. **Still to build:** `CAM:STAT`; `START:VAL` (job id) / `START:RBV` (last job sent) / `START:MSG` (why not) **built 2026-12-27, sim only**; `STOP:VAL` (task id) / `STOP:RBV` (last one sent) / `STOP:MSG` (why not) **built 2026-12-28, sim only**; the readings share one alarm, INVALID after 25 s of silence (P15) **built 2026-12-28**; `LIGHT:VAL` under `HESTIA_PRINTER_LIGHT` **built and deployed 2026-12-28** (P18); control split into `HESTIA_PRINTER_START` and `HESTIA_PRINTER_SETPOINTS` | Aman, by PR (`docs/NAMING.md` first) |
+| IOC (`HES:LR:PRINT1:`) | **Built 2026-12-06 (sim-tested, not deployed):** `STAT` from the CC2's codes, a fixed word list (`printer_ioc.STATES`), still a string so front-ends keep reading words (the common `:COS` enum is `ITER-PCDH.md`'s later step); new `SUBSTAT` (raw, archived), `JOB` → long string, `TASKID`. **Built and deployed 2026-12-28:** the words `preparing` and `uploading`; `TRAY1`…`TRAY4` `:STAT` (empty, loaded, in use), `:MAT` (the name set by hand), `:COLOR`, and `TRAY:ACT` (the one in the head; 0 for none, or not known: after a power cut it read 0 with `FIL` still 1), numbered as on the screen, asked every 30 s and at least 2 s from any other request (P13), with an alarm of their own. **Still to build:** `CAM:STAT`; `START:VAL` (job id) / `START:RBV` (last job sent) / `START:MSG` (why not) and `STOP:VAL` (task id) / `STOP:RBV` (last one sent) / `STOP:MSG` (why not), **built for the sim 2026-12-27 and -28, and for the real printer 2026-12-28**: a write to `START:VAL` answers once the start command has gone, so after the upload; the readings share one alarm, INVALID after 25 s of silence (P15) **built 2026-12-28**; `LIGHT:VAL` under `HESTIA_PRINTER_LIGHT` **built and deployed 2026-12-28** (P18); `HESTIA_PRINTER_STOP` and `HESTIA_PRINTER_START` allow one each, start only together with stop, and neither opens what `HESTIA_PRINTER_CONTROL` does (setpoints, speed, `CMD:VAL`): **built 2026-12-28** (P8, P14) | Aman, by PR (`docs/NAMING.md` first) |
 | Spool | a volume shared by the gateway (writes sliced jobs and approval records) and the IOC (reads, uploads, and renames a record to use it up, so an approval is good for one start even across restarts). The record names the tray, its material and its color (**2026-12-28**), and the IOC checks all three again. Format: `ioc/print_spool.py`, imported by both | Aman, by PR |
 | Slicer | **Built 2026-12-28** (`slicer/README.md`). A container that shares one folder with the gateway and nothing else: the gateway puts in a model and a preset name, the worker puts back G-code or the reason (format: top of `slicer/worker.py`). One model at a time; `prepare` waits up to 330 s. Presets are `slicer/presets/*.json`: names of Elegoo's profiles, the build plate, and what the G-code must say. The image build writes them out in full (**flattened**) from the slicer it downloads, so Elegoo's files stay out of the repo (ElegooSlicer is AGPL-3.0) | Aman, by PR |
 | MCP | `print_prepare`, `print_submit` (its answer tells Claude when to look at the pictures and that it may only advise), `print_jobs` (also lists the presets); no approve, no stop. **Built 2026-12-28**, listed only with `HESTIA_MCP_PRINT=1`; prepare and submit need the person's opt-in to act; `print_prepare` takes `tray`; `printer_status(device)` **built 2026-12-28**, always listed: a read of everything the printer reports, trays included, and whether it's answering. The list of files on the printer isn't in it; `snapshot(device)` **built 2026-12-06** (an image: the camera's JPEG or a TV's PNG; a read, so no write opt-in) | Aman, by PR |
@@ -249,7 +258,7 @@ pause: a paused printer turns its nozzle off after 5 min but keeps the bed hot (
 | OpenSCAD tool | hands over `.scad` (preferred: small, renders on the Obelisk, reproducible) or `.stl`, plus a sidecar: face down, material, quantity, key dimensions, supports needed | the OpenSCAD design's owner |
 | Gateway → bot, pictures | **Built 2026-12-28, sim only** (P17): `GET /print/updates` (bot only): the newest picture of the print Hestia has running, with its milestone, progress and task id; nothing once it's over. `GET /print/picture?job=&n=` is the picture. `GET /print/jobs` lists each job's pictures | Aman, by PR |
 | Bot | approval card (`bots/print_cards.py`, **built 2026-12-27, not yet tried in Discord**; off unless `HESTIA_PRINT_CARDS_CHANNEL_ID` is set); Stop with a confirm step, on the card and under `/printer` (`StopButton`, **built 2026-12-28, not yet tried in Discord**). Pictures while it prints, with Stop under each, in the cards' channel; the requester is pinged for the first layer and for a wrong tray (**built 2026-12-28, not yet tried in Discord**). Still to build: failure messages to the requester | Aman, by PR |
-| Alarm bot | **Built 2026-12-27:** says in #alerts when any job ends, with a picture (`alarms/print_jobs.py`). It can't name the requester yet | Aman, by PR |
+| Alarm bot | **Built 2026-12-27:** says in #alerts when any job ends, with a picture (`alarms/print_jobs.py`). **2026-12-28:** it tells the gateway how it ended, `POST /print/ended {name, how}` (this front-end only), which writes the outcome in the job's record and answers whose print it was; the message then names and pings them. A gateway that's down hears about it later | Aman, by PR |
 
 ## 7. Verification
 
@@ -264,6 +273,7 @@ pause: a paused printer turns its nozzle off after 5 min but keeps the bed hot (
 | 2, P2 | sim: no tray named with two that fit; an empty, wrong or swapped tray; trays unknown; another tray loaded | refused before slicing, or at the tap; the last one said once, and nothing sent | `test_print.py`, `test_printer_states.py` |
 | 10 | sim: stop someone else's print as each resident, from each front-end, late, ignored, and with the printer silent | only a resident on Discord; never "stopped" without the printer's word | `test_print.py` |
 | 6 (silence) | sim: unplug it mid-print | INVALID, values kept, no start | `test_printer_states.py`, `test_print.py` |
+| 1, 2, 5 (P19) | the real IOC loop, the driver's own upload code and Channel Access, against a stand-in for the printer | the approved bytes from the approved tray, after the blink; anything that changes during the upload stops it; a lost answer is never "failed" | `test_printer_start.py`, `test_real_start.py` |
 | 8, 9 | read a job record and `/log` as each roommate | complete chain; one row per picture | `test_print.py` |
 
 **Sim results, 2026-12-27** (`gateway/tests/test_print.py`, `ioc/tests/test_printer_states.py`,
@@ -303,6 +313,14 @@ the four trays it had that day. P2's tray rules pass at all three places, includ
 The end message says how far a stopped print got. **Not covered:** the real printer's tray request from
 Hestia's own IOC (only the driver's command line has asked), and naming a tray in a real start.
 
+**The real start and Stop, 2026-12-28, on a stand-in** (`ioc/tests/standin_printer.py`: it answers as the
+printer did that day, a start with no usable tray included). Passes: the exact start command for trays 1, 2 and 4;
+a 3 MB file in the driver's 1 MiB chunks; never two requests closer than P13 allows, with the readings, trays,
+blink and start all asking; readings and Stop during an upload; and no start after a slow or refused upload, a
+failed blink, a swapped spool, or someone else's print, even one that's already over. Items 7 and 8 now pass on
+the sim: the message names and pings the requester, and the record gets the outcome. **Not covered:** the
+printer itself, a big upload's time, Discord, and check 1.
+
 **Slicer results, 2026-12-28** (P5, P6, P16; `gateway/tests/test_slicing.py`, and the container on the
 Obelisk run from the compose file's own entry):
 
@@ -334,7 +352,7 @@ limits and results: [`printer-session.md`](printer-session.md)** (run 2026-12-28
 |---|---|
 | Q1 | ~~Firmware version~~ **Answered 2026-12-06: V02.01.01.13, LAN-Only mode on** (touchscreen, Settings → Device). That's past 02.01.00.00, the first version where pycentauri found the file list (1044) and video-stream (1042) methods working; pycentauri itself was tested on 01.03.02.51, so upload and start are still unproven on ours (Q2, Q3). No update needed: updates are one-way (02.00.02.00+ blocks downgrades) |
 | Q2 | **Answered 2026-12-28: yes, and plain `.gcode` is accepted** (0.2 MB in 2 s). The driver's free-space request answers 0 for everything, so it can't tell a full printer. ~~Does an upload over `PUT /upload` appear on the touchscreen? Is `.gcode` accepted, or does it want `.gcode.3mf`?~~ |
-| Q3 | **Answered 2026-12-28: yes, 4 of 4, and it levels.** The printer shows the job within 1.6 s. The session's rule (twice the slowest) gives 3.2 s, but that covers the printer alone; Hestia's own start adds the upload and polling every 2 s. *Proposed, for Aman:* keep 30 s, since a longer wait only delays saying `unconfirmed` |
+| Q3 | **Answered 2026-12-28: yes, 4 of 4, and it levels.** The printer shows the job within 1.6 s. The session's rule (twice the slowest) gives 3.2 s, but that covers the printer alone; Hestia's own start adds the upload and polling every 2 s. **Aman, 2026-12-28: 30 s, counted from when the start command has gone**, so an upload can't use it up. The upload has its own limit (10 min, **TBD**: a 7 h print is 38 MB, and only 0.2 MB has been timed) |
 | Q4 | The `machine_status` / `sub_status` sequence through heating, leveling, printing, pause, resume, stop and complete. **Partly answered from the historian** (jobs that ran 2026-12-07 to 12-11, all to 100 %): a finished job goes from 2075 straight to `sub_status` 0 and `PROG` 100. **2077 (`complete`) was never seen** in 2 s polling, so P10 and P11 can't wait for it: "finished" has to come from the change printing → idle with `PROG` at 100. Two codes aren't mapped: 3000 (2–4 s as a job starts) and 1066 (2–40 s after nozzle heating, just before the first layer, and 2 s blips mid-print). `FIL` reads 0 until just before the first layer and drops 2–4 s before the job ends, so it means "runout" only in between. **2026-12-28:** pause, resume, stop and finish are in the session's results. 2077 does come, for under 0.1 s, so the rule above stands. 1066 also fills the gaps between steps, up to 27 s. Still open: a real runout, a multi-color job |
 | Q5 | After completion: is the filename cleared? (**Yes when idle**, with the task id: status read 2026-12-27; `PROG` stays at 100 and the layer at its last value.) ~~Does the screen need a tap before the next start?~~ **No** (2026-12-28, after a finished job and after a stopped one) |
 | Q6 | **Answered 2026-12-28.** Trays count from 0. `status` is 0 empty, 1 loaded, 2 in use; an empty tray keeps its old label, and `active_tray_id` is -1 when nothing is loaded. PLA+ and PLA Silk both have type "PLA", so match on the name. **`T0` does not mean tray 1:** the start has to say so, in `config.slot_map`: `[{"t": 0, "canvas_id": 0, "tray_id": N}]` (obeyed for trays 1 and 2, one-tool file; format from [elegoo-homeassistant](https://github.com/danielcherubini/elegoo-homeassistant/blob/main/docs/CC2_PROTOCOL.md), which reports that a partial or out-of-range entry is accepted and prints from tray 1). No prompt appeared. ~~CANVAS: is one connected, and does it say what's loaded (method 2005: each tray's material and whether it's loaded)? Which tray does a start use? pycentauri 0.9.1's `start_print` sends only the file name and where it's stored: it can't choose a tray, and its `auto_leveling` argument is accepted and then ignored. The sliced G-code does name one (`M6211 ... T0`, then `T0`, in Elegoo's start code), so the tray may be the slicer's choice: **does `T0` mean tray 1?** Does a mapping prompt appear on the screen?~~ |
@@ -381,9 +399,19 @@ flattened presets and the plate named). The download matched GitHub's SHA-256 (`
 session, then reviews this document with the session's answers before any start path is built
 against the real printer or reaches the Obelisk. Building against the sim may start earlier.
 
-**Left before the gate:** Aman confirms the need and §2 as they now read, and the proposals marked
-"for Aman" (the gate in §4, the light in §5, T_START in Q3). The session is done, P14 is done on the sim, and P15
-on the real printer.
+**Passed, 2026-12-28.** Aman approved the need, §2, and the three proposals (§4, §5, Q3).
+
+**Switching it on**, one step at a time, each only while the printer is idle. Every switch is a line in the
+server's `deploy/.env`, and off without it:
+
+| Step | Switch | Try it, at the printer | Pass |
+|---|---|---|---|
+| 1 | none | deploy | the dashboard and the light work as before |
+| 2 | `HESTIA_PRINT=1`, `HESTIA_PRINTER_STOP=1`, `HESTIA_PRINT_CARDS_CHANNEL_ID`, and the slicer running | start a cube from the touchscreen, then Stop it from `/printer` in Discord | the printer stops within 60 s and the log names who (check 10) |
+| 3 | `HESTIA_PRINTER_START=1`, `HESTIA_MCP_PRINT=1` | a cube from one prompt, with someone at the printer; compare the touchscreen's words with `STAT` at every step | right tray, light blinks first, pictures arrive, the message names the requester (checks 5 to 8) |
+| 4 | | a big model, stopped once it has started; read the upload's time from the printer IOC's log | sets the upload limit (Q3) |
+| 5 | | two more cubes from two more prompts | check 1: 3 of 3 |
+| 6 | | tell the residents that prints may now start with nobody home (risk 4) | they know |
 
 **Opening the rest later** (Aman, 2026-12-27: fine, after more testing), one at a time, each with its
 own flag and test: stop first (P14), then start, then pause and resume, speed. Nozzle and bed last:
@@ -406,9 +434,9 @@ nothing in this design needs them (P8).
 | 2 | Starting from away had no way to stop from away | **Aman:** any resident may stop any print; P14, check 10 |
 | 3 | "Watches it" had no requirement, and Claude's conversation is long over by then | **Aman:** pictures to Discord; when a Claude asked for the print, it checks them too and only suggests. Read here as that person's own Claude, while its session is open, not a model on the server: P17, P4 |
 | 4 | "Filament present" would refuse every start | **Aman:** read the tray and refuse a mismatch; P2, Q6 |
-| 5 | "Can't self-approve" was a weight, so a high score elsewhere could outbid it | Proposed: make it a gate (§4) |
+| 5 | "Can't self-approve" was a weight, so a high score elsewhere could outbid it | **Aman, 2026-12-28:** a gate (§4) |
 | 6 | Readings from a lost printer look live | P15 |
 | 7 | A `.3mf` can carry settings and G-code past the preset; a `.scad` is a program | P5, P6, P16 |
-| 8 | Nobody considered a person's hands in the machine | Proposed: blink the light first (§5) |
+| 8 | Nobody considered a person's hands in the machine | **Aman, 2026-12-28:** blink the light first (§5, P19) |
 | 9 | Checks 6 and 7 waited for a `complete` this printer never sends | Reworded, before any test against them |
 | 10 | The slicer can ignore its presets and still report success | Flattened presets, and check the G-code against them (§5, §8) |

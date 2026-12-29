@@ -1,8 +1,8 @@
 """Print jobs: prepare, submit, a resident approves, the printer starts (docs/design/printer-jobs.md).
 
-SIM ONLY. The design hasn't passed its review gate, so the gateway turns this on only when it's told
-it has the simulated printer (HESTIA_PRINT_SIM=1), and the printer IOC has no way to start the real
-one (printer_ioc.py, `_starter`).
+Off unless it's switched on: HESTIA_PRINT=1 for the real printer, which also needs the real slicer
+(HESTIA_SLICER_DIR), or HESTIA_PRINT_SIM=1 for the simulated one. The printer IOC has switches of its own
+for starting and stopping (printer_ioc.py), so neither side can start a print by itself.
 
     prepare   model + preset -> G-code in the spool, a bed picture, an estimate     (any resident)
     submit    ask for approval, with the asker's recommendation -> Discord card     (any resident)
@@ -12,9 +12,10 @@ one (printer_ioc.py, `_starter`).
                                                                       (the Discord bot only: P14)
     watch     a picture after the first layer, at 10 % and at 50 %, for the bot to post with Stop
                                                                       (nobody asks for it: P17)
+    ended     how it ended, for the record, and whose it was          (the alarm bot only: P11, P12)
 
     prepared ─▶ waiting ─▶ starting ─▶ started | unconfirmed | failed
-        │          │                       └─▶ stopped (by a resident, and the printer agreed)
+        │          │                       └─▶ finished | stopped | failed | unknown (nobody saw)
         └──────────┴─▶ expired (30 min after the picture) | stale (the printer was used since the
                        picture, or could have been) | rejected
 
@@ -37,7 +38,9 @@ import slicing
 from access import UNKNOWN, Person, may_print
 
 TTL_S = 30 * 60             # an approval is for a bed picture at most this old
-START_TIMEOUT_S = 30.0      # T_START. The printer showed a job within 1.6 s (Q3), upload not included
+START_TIMEOUT_S = 30.0      # T_START, from when the start command went. Measured: 1.6 s at most (Q3)
+SEND_TIMEOUT_S = 720.0      # the IOC's upload (UPLOAD_S), its 20 s of blinking and its last checks. With
+                            # T_START it fits the bot's wait (START_S), and that fits Discord's 15 min
 CLAIM_S = 60.0              # how long the IOC has to claim an approval
 STOP_TIMEOUT_S = 60.0       # T_STOP. Measured: 11 s at most (Q12). With the put, inside the bot's 90 s wait
 STOP_SETTLE_S = 5.0         # "idle" must hold this long: the printer blips idle ~2 s as a job starts
@@ -57,6 +60,7 @@ WRONG_TRAY = "wrong tray"       # one more picture, if what's in the head isn't 
 TRAYS = (1, 2, 3, 4)            # as numbered on the printer's screen
 PICTURE_TRIES, PICTURE_RETRY_S = 3, 15.0        # then it's posted without one: Stop still matters
 OPEN = ("prepared", "waiting")
+ENDS = ("finished", "stopped", "failed")        # what the alarm bot may say (alarms/print_jobs.py)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS print_jobs (
@@ -66,7 +70,7 @@ CREATE TABLE IF NOT EXISTS print_jobs (
     seconds INTEGER, grams REAL, layers INTEGER,
     requester TEXT NOT NULL, frontend TEXT NOT NULL, recommendation TEXT,
     decided_by TEXT, decided_at REAL, task_id TEXT, reason TEXT, warnings TEXT,
-    tray INTEGER, tray_color TEXT
+    tray INTEGER, tray_color TEXT, ended_at REAL
 );
 CREATE TABLE IF NOT EXISTS print_pictures (
     job TEXT NOT NULL, n INTEGER NOT NULL, taken_at REAL NOT NULL, milestones TEXT NOT NULL,
@@ -79,11 +83,12 @@ CREATE TABLE IF NOT EXISTS print_pictures (
 class PrintDesk:
     def __init__(self, gw, *, spool: str | Path, slicer, device: str = "HES:LR:PRINT1",
                  ttl_s: float = TTL_S, start_timeout_s: float = START_TIMEOUT_S,
-                 stop_timeout_s: float = STOP_TIMEOUT_S, stop_settle_s: float = STOP_SETTLE_S):
+                 stop_timeout_s: float = STOP_TIMEOUT_S, stop_settle_s: float = STOP_SETTLE_S,
+                 send_timeout_s: float = SEND_TIMEOUT_S):
         self.gw, self.slicer, self.device = gw, slicer, device
         self.spool = Path(spool)
         self.spool.mkdir(parents=True, exist_ok=True)
-        self.ttl_s, self.start_timeout_s = ttl_s, start_timeout_s
+        self.ttl_s, self.start_timeout_s, self.send_timeout_s = ttl_s, start_timeout_s, send_timeout_s
         self.stop_timeout_s, self.stop_settle_s = stop_timeout_s, stop_settle_s
         self._lock = threading.Lock()               # the database
         self._starting = threading.Lock()           # one start at a time, check to confirmation
@@ -96,7 +101,8 @@ class PrintDesk:
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.executescript(SCHEMA)
         have = {r["name"] for r in self._db.execute("PRAGMA table_info(print_jobs)")}
-        for column, kind in (("warnings", "TEXT"), ("tray", "INTEGER"), ("tray_color", "TEXT")):
+        for column, kind in (("warnings", "TEXT"), ("tray", "INTEGER"), ("tray_color", "TEXT"),
+                             ("ended_at", "REAL")):
             if column not in have:
                 self._db.execute(f"ALTER TABLE print_jobs ADD COLUMN {column} {kind}")
         self._db.execute("UPDATE print_jobs SET state='unconfirmed', reason='the gateway restarted "
@@ -445,15 +451,18 @@ class PrintDesk:
         """The tap. Check everything again, then start. A refusal for a reason that can pass (the
         camera, the printer not answering) leaves the job waiting, so they can tap again."""
         person, job = self._who(frontend, claim, via), str(req.get("job"))
-        with self._starting:
-            self.tick()
-            rec = self.job(job)
 
-            def no(reason: str, code: int, verdict: str = "refused"):
-                return self._answer(person, frontend, "approve", job, code, verdict, reason,
-                                    state=(self.job(job) or {}).get("state"))
+        def no(reason: str, code: int, verdict: str = "refused"):
+            return self._answer(person, frontend, "approve", job, code, verdict, reason,
+                                state=(self.job(job) or {}).get("state"))
 
-            bad = self._decider(frontend, person, job)
+        self.tick()
+        if bad := self._decider(frontend, person, job):
+            return no(*bad)
+        if not self._starting.acquire(blocking=False):      # it can take minutes: don't keep them waiting
+            return no("a print is being started right now: try again when that's done", 409)
+        try:
+            rec, bad = self.job(job), self._decider(frontend, person, job)
             if bad or rec is None:
                 return no(*(bad or ("no such job", 404)))
             if why := self.not_ready() or self._tray_changed(rec):
@@ -471,6 +480,8 @@ class PrintDesk:
             verdict = {"started": "confirmed", "unconfirmed": "unconfirmed"}.get(state, "error")
             return self._answer(person, frontend, "approve", job, 200 if state != "failed" else 502,
                                 verdict, reason, row, state=state, task_id=task)
+        finally:
+            self._starting.release()
 
     def _start(self, job: str, rec: dict, person: Person, now: float) -> tuple[str, str, str | None]:
         """-> (state, reason, the printer's task id)"""
@@ -482,24 +493,27 @@ class PrintDesk:
                             approved_by=person.name, expires=now + CLAIM_S, tray=rec["tray"],
                             material=rec["material"], color=rec["tray_color"])
         try:
-            chan.write([job], wait=True, timeout=self.start_timeout_s)
+            chan.write([job], wait=True, timeout=self.send_timeout_s)      # answers once it has gone
         except Exception as exc:  # noqa: BLE001 (it may have got there: only the printer can say)
             put_error = f"the start command got no answer ({type(exc).__name__})"
         else:
-            put_error = ""
             if self._read("START:RBV") != job:
                 print_spool.revoke(self.spool, job)
                 return "failed", f"the printer's IOC refused: {self._read('START:MSG')}", None
+            put_error = self._read("START:MSG") or ""       # sent, but the printer's answer was odd
         deadline = time.monotonic() + self.start_timeout_s
         while time.monotonic() < deadline:          # P9: the printer's own word, not the IOC's echo
             task = self._read("TASKID")
             if (self._read("JOB") == rec["filename"] and task and task != old_task
                     and self._read("STAT") not in (None, "idle", "complete", "stopped", "error")):
+                # a job nobody saw end (the alarm bot was down) can't still be running
+                self._exec("UPDATE print_jobs SET state='unknown', reason='nobody saw how it ended', "
+                           "ended_at=? WHERE state='started'", (time.time(),))
                 return "started", "", task
             time.sleep(0.2)
         print_spool.revoke(self.spool, job)
-        return "unconfirmed", (put_error or f"sent, but the printer didn't start it within "
-                               f"{self.start_timeout_s:.0f} s") + ": look at its screen", None
+        return "unconfirmed", (f"sent, but the printer didn't start it within {self.start_timeout_s:.0f} s"
+                               f"{f' ({put_error})' if put_error else ''}: look at its screen"), None
 
     # --- stop (P14) -----------------------------------------------------------------------------------
     def stop(self, frontend: str, claim, req: dict, via=None) -> tuple[int, dict]:
@@ -533,7 +547,8 @@ class PrintDesk:
         while time.monotonic() < deadline:
             if self._is_over(task):
                 self._exec("UPDATE print_jobs SET state='stopped', reason=? WHERE task_id=? AND "
-                           "state='started'", (f"stopped by {person.name}", task))
+                           "state IN ('started','unconfirmed','stopped')",      # the alarm bot may be first
+                           (f"stopped by {person.name}", task))
                 return self._answer(person, frontend, "stop", task, 200, "confirmed", "", row,
                                     task_id=task, name=name)
             time.sleep(0.2)
@@ -541,6 +556,26 @@ class PrintDesk:
                             f"told to stop, but it hasn't said it did after {self.stop_timeout_s:.0f} s: "
                             f"look at it, and if it's still going, {AT_THE_PRINTER}", row,
                             task_id=task, name=name)
+
+    # --- how it ended (P11, P12) ----------------------------------------------------------------------
+    def ended(self, frontend: str, claim, req: dict, via=None) -> tuple[int, dict]:
+        """The alarm bot saw a print end: put it in the job's record, and say whose it was. Once per job,
+        so printing the same file again from the touchscreen is nobody's. 404 for a print that isn't
+        Hestia's, which is most of them, so that isn't logged."""
+        person, how = self._who(frontend, claim, via), req.get("how")
+        if frontend != "alarms" or how not in ENDS:
+            return self._answer(person, frontend, "ended", None, 403 if how in ENDS else 400, "refused",
+                                "only the alarm bot says how a print ended")
+        rows = self._exec("SELECT * FROM print_jobs WHERE filename=? AND ended_at IS NULL AND state IN "
+                          "('started','unconfirmed','stopped')", (str(req.get("name")),))
+        if not rows:
+            return 404, {"ok": False, "verdict": "refused", "job": None, "error": "not a print of Hestia's"}
+        rec, people = dict(rows[0]), self.gw.people()
+        self._exec("UPDATE print_jobs SET ended_at=?, state=CASE state WHEN 'stopped' THEN state ELSE ? END "
+                   "WHERE id=?", (time.time(), how, rec["id"]))
+        return self._answer(person, frontend, "ended", rec["id"], 200, "done", state=self.job(rec["id"])["state"],
+                            requester=rec["requester"],
+                            requester_discord=people.discord_of(rec["requester"]) if people else None)
 
     def _is_over(self, task: str) -> bool:
         """Does the printer itself say this print isn't running, and keep saying it? Never while it
@@ -567,7 +602,7 @@ class PrintDesk:
             return self._read("STOP:MSG") or ""
 
 
-POSTS = ("prepare", "submit", "approve", "reject", "stop")
+POSTS = ("prepare", "submit", "approve", "reject", "stop", "ended")
 
 
 def handle_get(desk: PrintDesk, frontend: str, person: Person, what: str, q: dict):
@@ -590,10 +625,13 @@ def handle_get(desk: PrintDesk, frontend: str, person: Person, what: str, q: dic
 
 
 def from_env(gw, env) -> PrintDesk | None:
-    """The desk, if this gateway was told it has the simulated printer. Never otherwise. The slicer is
-    the real one when HESTIA_SLICER_DIR names the folder it shares with it."""
-    if env("HESTIA_PRINT_SIM", "") != "1" or not env("HESTIA_PRINT_SPOOL", ""):
+    """The desk, if print jobs are switched on. The slicer is the real one when HESTIA_SLICER_DIR names
+    the folder it shares with it; the stand-in's G-code is made up, so it's for the simulated printer only."""
+    real, folder = env("HESTIA_PRINT", "") == "1", env("HESTIA_SLICER_DIR", "")
+    if not (real or env("HESTIA_PRINT_SIM", "") == "1") or not env("HESTIA_PRINT_SPOOL", ""):
         return None
-    folder = env("HESTIA_SLICER_DIR", "")
+    if real and not folder:
+        print("[gateway] HESTIA_PRINT is on without HESTIA_SLICER_DIR: print jobs stay off", flush=True)
+        return None
     slicer = slicing.FolderSlicer(folder) if folder else slicing.SimSlicer()
     return PrintDesk(gw, spool=env("HESTIA_PRINT_SPOOL"), slicer=slicer).start()

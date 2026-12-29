@@ -39,7 +39,7 @@ class FakePrinter:
 
     def __init__(self, gw, spool):
         self.gw, self.spool, self.follows, self.sent = gw, spool, True, []
-        self.answers, self.stops, self.obeys = True, [], True
+        self.answers, self.stops, self.obeys, self.upload_s = True, [], True, 0.0
         self.v = {"STAT": "idle", "JOB": "", "TASKID": "", "ALM": 0, "ETA": 0, "NOZ:RBV": 26.0,
                   "STOP:MSG": "",
                   "START:RBV": "", "START:MSG": "", "FIL": 0}         # FIL 0: idle, as measured
@@ -87,6 +87,7 @@ class FakePrinter:
             self.v.update({"START:MSG": str(exc)})
             return
         self.asked_for = ok.tray
+        time.sleep(self.upload_s)
         self.v.update({"START:RBV": job, "START:MSG": ""})
         if self.follows:
             self.set(STAT="heating", JOB=ok.filename, TASKID=f"task-{len(self.sent)}")
@@ -413,6 +414,107 @@ def test_an_ioc_that_refuses_is_an_error_with_its_reason(desk):
     assert code == 502 and "isn't what was approved" in r["error"] and d.job(job)["state"] == "failed"
 
 
+def test_a_long_upload_doesnt_eat_the_time_the_printer_has_to_start(desk):
+    """T_START (0.5 s here) is counted from when the start command went."""
+    _, port, d, printer = desk
+    printer.upload_s = 1.2
+    assert approve(port, "olive", waiting(port))[1]["verdict"] == "confirmed"
+
+
+def test_the_waits_fit_inside_each_other():
+    """The IOC gives up before the gateway, the gateway before the bot, and the bot before Discord stops
+    taking edits to the card (15 min after the tap)."""
+    import printer_ioc as ioc
+    from gateway_client import START_S
+    # the blink can end one slow answer late; then trays, status and the start, each in its turn
+    longest = ioc.UPLOAD_S + ioc.BLINK_S + 15 + ioc.TRAY_WAIT_S + 15 + ioc.SEND_S + 6 * ioc.POLL_S
+    assert longest < prints.SEND_TIMEOUT_S
+    assert prints.SEND_TIMEOUT_S + prints.START_TIMEOUT_S + 15 < START_S < 15 * 60 - 60
+
+
+def test_a_tap_during_someone_elses_start_is_answered_at_once(desk):
+    _, port, d, printer = desk
+    mine, theirs = waiting(port, "rami"), waiting(port, "cora")
+    printer.upload_s = 1.5
+    t = threading.Thread(target=approve, args=(port, "rami", mine))
+    t.start()
+    time.sleep(0.4)
+    began = time.monotonic()
+    code, r = approve(port, "cora", theirs)
+    assert code == 409 and "being started right now" in r["error"] and r["state"] == "waiting"
+    assert approve(port, "cora", mine)[1]["error"] == "this job is already starting"
+    assert time.monotonic() - began < 0.7
+    t.join()
+    assert printer.sent == [mine]
+
+
+def test_a_strange_answer_from_the_printer_is_passed_on(desk):
+    _, port, _, printer = desk
+    printer.follows, job = False, waiting(port)
+    write = printer.write
+
+    def odd(data, **k):
+        write(data, **k)
+        printer.v["START:MSG"] = "CC2 method 1020 timed out"
+    printer.write = odd
+    r = approve(port, "olive", job)[1]
+    assert r["verdict"] == "unconfirmed" and "CC2 method 1020 timed out" in r["error"]
+
+
+# --- checks 7 and 8: how it ended, in the record, and whose it was -------------------------------------------------
+def say_ended(port, name, how="finished", frontend="alarms"):
+    from conftest import Client
+    return Client(port, frontend, CLAIMS["olive"]["web"])._call("POST", "/print/ended", {"name": name, "how": how})
+
+
+@pytest.mark.parametrize("how", ["finished", "stopped", "failed"])
+def test_the_record_says_how_it_ended_and_the_answer_whose_it_was(desk, how):
+    gw, port, d, printer = desk
+    job = waiting(port, "rami")
+    approve(port, "cora", job)
+    code, r = say_ended(port, printer.v["JOB"], how)
+    assert code == 200 and (r["job"], r["requester"], r["requester_discord"]) == (job, "rami", "200")
+    rec = d.job(job)
+    assert rec["state"] == how and time.time() - rec["ended_at"] < 5
+    assert rec["model_sha256"] and rec["gcode_sha256"] and rec["task_id"] and rec["decided_by"] == "cora"
+    assert say_ended(port, printer.v["JOB"], how)[0] == 404        # printed again from the touchscreen: nobody's
+
+
+def test_someone_elses_print_is_nobodys_and_only_the_alarm_bot_may_say(desk):
+    gw, port, d, printer = desk
+    before = last_row(gw)["id"] if gw.log.entries(gw.person("web", CLAIMS["olive"]["web"]), 1) else 0
+    assert say_ended(port, "benchy.gcode")[0] == 404
+    assert not gw.log.entries(gw.person("web", CLAIMS["olive"]["web"]), 1) or last_row(gw)["id"] == before
+    job = waiting(port)
+    approve(port, "olive", job)
+    for fe in ("web", "bot", "mcp"):
+        assert say_ended(port, printer.v["JOB"], frontend=fe)[0] == 403
+    assert say_ended(port, printer.v["JOB"], "exploded")[0] == 400
+    assert d.job(job)["state"] == "started"
+
+
+@pytest.mark.parametrize("alarm_first", [True, False])
+def test_who_stopped_it_survives_either_order(desk, alarm_first):
+    _, port, d, printer = desk
+    job = waiting(port, "rami")
+    task, name = approve(port, "rami", job)[1]["task_id"], printer.v["JOB"]
+    if alarm_first:                                                       # it may see the end first
+        assert say_ended(port, name, "stopped")[0] == 200
+    assert tap_stop(port, "dev", task)[1]["verdict"] == "confirmed"
+    if not alarm_first:
+        assert say_ended(port, name, "stopped")[1]["requester"] == "rami"
+    assert (d.job(job)["state"], d.job(job)["reason"]) == ("stopped", "stopped by dev") and d.job(job)["ended_at"]
+
+
+def test_a_print_nobody_saw_end_isnt_called_started_for_ever(desk):
+    _, port, d, printer = desk
+    first = waiting(port)
+    approve(port, "olive", first)
+    printer.set(STAT="idle", JOB="", TASKID="")
+    approve(port, "olive", waiting(port))
+    assert (d.job(first)["state"], d.job(first)["reason"]) == ("unknown", "nobody saw how it ended")
+
+
 def test_a_gateway_that_died_mid_start_says_so(desk):
     gw, port, d, _ = desk
     job = waiting(port)
@@ -555,10 +657,11 @@ def test_a_gateway_restart_drops_open_requests(desk):
     assert again.job(job)["state"] == "stale" and "restarted" in again.job(job)["reason"]
 
 
-# --- off unless it's the sim -------------------------------------------------------------------------------------
-def test_a_gateway_without_the_sim_flag_has_no_print_api(offline, tmp_path):
+# --- off unless it's switched on -----------------------------------------------------------------------------------
+def test_a_gateway_that_wasnt_told_to_has_no_print_api(offline, tmp_path):
     gw, port = offline
-    for env in ({}, {"HESTIA_PRINT_SPOOL": str(tmp_path)}, {"HESTIA_PRINT_SIM": "1"}):
+    everything_else = {"HESTIA_PRINT_SPOOL": str(tmp_path), "HESTIA_SLICER_DIR": str(tmp_path), "HESTIA_PRINT": ""}
+    for env in ({}, everything_else, {"HESTIA_PRINT_SIM": "1"}, {"HESTIA_PRINT": "1"}):
         assert prints.from_env(gw, lambda k, d="", env=env: env.get(k, d)) is None
     for what in prints.POSTS:
         assert as_(port, "olive", "bot")._call("POST", f"/print/{what}", {})[0] == 404
@@ -573,8 +676,23 @@ def test_the_real_slicer_is_used_when_its_folder_is_named(offline, tmp_path):
     assert isinstance(prints.from_env(gw, lambda k, d="": env.get(k, d)).slicer, slicing.FolderSlicer)
 
 
+def test_the_real_printer_never_gets_the_stand_ins_gcode(offline, tmp_path):
+    gw, _ = offline
+    env = {"HESTIA_PRINT": "1", "HESTIA_PRINT_SPOOL": str(tmp_path / "spool")}
+    assert prints.from_env(gw, lambda k, d="": env.get(k, d)) is None
+    env |= {"HESTIA_PRINT_SIM": "1"}                                      # both: the real one's rule wins
+    assert prints.from_env(gw, lambda k, d="": env.get(k, d)) is None
+    env |= {"HESTIA_SLICER_DIR": str(tmp_path)}
+    assert isinstance(prints.from_env(gw, lambda k, d="": env.get(k, d)).slicer, slicing.FolderSlicer)
+
+
 def test_the_deployed_compose_file_leaves_it_off():
-    assert "HESTIA_PRINT_SIM" not in (REPO / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
+    """Every switch comes from the server's own .env, and is empty without it."""
+    text = (REPO / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "HESTIA_PRINT_SIM" not in text
+    for switch in ("HESTIA_PRINT", "HESTIA_PRINTER_STOP", "HESTIA_PRINTER_START"):
+        lines = [x.strip() for x in text.splitlines() if x.strip().startswith(f"{switch}:")]
+        assert lines == [f'{switch}: "${{{switch}:-}}"']
 
 
 # --- pictures while it prints (P17) -----------------------------------------------------------------------------------
@@ -774,6 +892,47 @@ class Tap:
         async def say(content=None, **kw):
             self.said.append((where, content, kw))
         return say
+
+
+def approved_on_discord(answer):
+    pc, calls = card_module(), []
+
+    class GW:
+        def print_step(self, *a):
+            calls.append(a)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+    tap = Tap()
+    tap.message = SimpleNamespace(content="<@200>")
+
+    async def go():
+        pc.PrintButton.gw = GW()
+        try:
+            await pc.PrintButton("approve", "abcd1234").callback(tap)
+        finally:
+            pc.PrintButton.gw = None
+    asyncio.run(go())
+    assert calls == [(300, "approve", {"job": "abcd1234"})]
+    return tap.said
+
+
+def test_an_approved_card_says_its_on_its_way_then_that_it_started():
+    said = approved_on_discord({"verdict": "confirmed", "task_id": "t-1", "state": "started"})
+    assert [w for w, _t, _k in said] == ["edited", "private"]
+    assert "Sending it to the printer" in said[0][1] and said[0][2]["view"] is None        # no second tap
+    assert "the printer started" in said[1][1]
+    assert [i.custom_id for i in said[1][2]["view"].children] == ["printstop:ask:t-1"]
+
+
+@pytest.mark.parametrize("answer,says", [({"verdict": "refused", "state": "waiting", "error": "printer busy"}, "busy"),
+                                         ("down", "it may still start")])
+def test_a_card_that_can_be_tapped_again_gets_its_buttons_back(answer, says):
+    said = approved_on_discord(card_module().GatewayDown("timed out") if answer == "down" else answer)
+    assert [w for w, _t, _k in said] == ["edited", "private", "channel"]
+    assert said[1][1] == "<@200>" and [i.custom_id for i in said[1][2]["view"].children] == [
+        "print:approve:abcd1234", "print:reject:abcd1234"]
+    assert says in said[2][1] and said[2][2]["ephemeral"]
 
 
 def tapped(pc, step_, answer):

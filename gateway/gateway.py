@@ -8,7 +8,7 @@ hardware, waits for the readback, and records every attempt against the person w
       bot  (Discord user id)          │ pacing: one FIFO lane per hardware class (pacing.py)
       mcp  (the person's own token)   │ log:    SQLite, every attempt (changelog.py)
       sched (a policy person's name)  │ scenes: scenes/scenes.yaml (scenes.py)
-      alarms (itself; pictures only)  │
+      alarms (itself; see access.py)  │
 
 The approved design (tier 2) is docs/design/write-gateway.md; R-numbers below refer to its
 requirements.
@@ -26,9 +26,9 @@ who the user is in `X-Hestia-User`: a tailscale login, a Discord id, or the pers
     GET  /scenes            scenes the person can see (docs/design/devices-and-scenes.md)
     POST /scene {name}      run one: every step an ordinary write as this person
                             -> verdict ok | partial | failed | refused, with each step's answer
-    POST /print/prepare | submit | approve | reject | stop, GET /print/jobs | cards | picture
-                            print jobs, SIM ONLY (prints.py, printer-jobs.md); 404 unless
-                            HESTIA_PRINT_SIM=1
+    POST /print/prepare | submit | approve | reject | stop | ended, GET /print/jobs | cards | picture
+                            print jobs (prints.py, printer-jobs.md); 404 unless HESTIA_PRINT=1
+                            or, with the simulated printer, HESTIA_PRINT_SIM=1
     GET  /health            operational | partly | not, with reasons                   (R16)
 
     HESTIA_GW_SECRET_WEB=... HESTIA_GW_SECRET_BOT=... HESTIA_GW_SECRET_MCP=... \
@@ -208,7 +208,7 @@ class Gateway:
         self.cameras = dict(cameras_cfg or {})      # "HES:LR:PRINT1" -> the device's MJPEG URL
         self.shot_limiter = RateLimiter(shot_limit, 60.0)   # apart from writes: a look isn't an actuation
         self.scenes = scenes.SceneBook(scenes_path, self.catalog)
-        self.prints: prints.PrintDesk | None = None         # print jobs; sim only for now
+        self.prints: prints.PrintDesk | None = None         # print jobs, where they're on
 
     # --- policy (re-read whenever the file changes; invalid -> every write refused, R10) ---
     def people(self) -> People | None:
@@ -733,7 +733,7 @@ def main() -> None:
           f"{sorted(gw.secrets.values()) or 'NONE'}"
           f"{f' (no secret for {missing}: they get 401)' if missing else ''}; "
           f"screens {sorted(gw.screens) or 'none'}; cameras {sorted(gw.cameras) or 'none'}; "
-          f"{'PRINT JOBS ON (SIM); ' if gw.prints else ''}"
+          f"{f'PRINT JOBS ON ({type(gw.prints.slicer).__name__}); ' if gw.prints else ''}"
           f"EPICS_CA_ADDR_LIST={env('EPICS_CA_ADDR_LIST', '(default)')}", flush=True)
     serve(gw, bind, port).serve_forever()
 

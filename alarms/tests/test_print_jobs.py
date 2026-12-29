@@ -137,8 +137,15 @@ JPEG = b"\xff\xd8 not really a picture \r\n--x \xff\xd9"
 
 
 class FakeGateway:
-    def __init__(self, answer, secret="s"):
+    def __init__(self, answer, secret="s", whose=None):
         self.answer, self.secret, self.asked = answer, secret, []
+        self.whose, self.told = whose or {"ok": False, "error": "not a print of Hestia's"}, []
+
+    def print_ended(self, name, how):
+        if isinstance(self.whose, Exception):
+            raise self.whose
+        self.told.append((name, how))
+        return self.whose
 
     def snapshot(self, user, device):
         self.asked.append((user, device))
@@ -148,8 +155,9 @@ class FakeGateway:
 
 
 class Sent(list):
-    def send(self, title, message, severity="warning", image=None):
+    def send(self, title, message, severity="warning", image=None, ping=None):
         self.append((title, message, severity, image))
+        self.pinged = ping
 
 
 @pytest.mark.parametrize("gw,image,why", [
@@ -164,6 +172,41 @@ def test_no_picture_never_costs_the_message(gw, image, why):
         tell_job_ends([w], dict(zip(w.pvs, real(t))).__getitem__, t, sent, gw)
     assert len(sent) == 1 and sent[0][3] == image and NAME in sent[0][1]
     assert (f"No picture: {why}." in sent[0][1]) if why else ("No picture" not in sent[0][1])
+
+
+def watched(gw, w=None, end=END + 60):
+    w, sent = w or JobWatch(DEV), Sent()
+    for t in range(9000, end, 3):
+        tell_job_ends([w], dict(zip(w.pvs, real(t))).__getitem__, t, sent, gw)
+    return w, sent
+
+
+def test_whoever_asked_hestia_for_it_is_named_and_pinged():
+    gw = FakeGateway((JPEG, {}), whose={"ok": True, "requester": "rami", "requester_discord": "200"})
+    _, sent = watched(gw)
+    assert gw.told == [(NAME, "finished")] and sent.pinged == "200" and sent[0][1].endswith("· for rami")
+
+
+def test_nobody_is_pinged_for_a_print_that_isnt_hestias():
+    _, sent = watched(FakeGateway((JPEG, {})))
+    assert len(sent) == 1 and sent.pinged is None and " for " not in sent[0][1]
+
+
+def test_a_gateway_that_was_down_hears_about_it_later_and_the_message_didnt_wait():
+    gw = FakeGateway((JPEG, {}), whose=alarm_bot.GatewayDown("x"))
+    w, sent = watched(gw)
+    assert len(sent) == 1 and sent.pinged is None and w.untold == [(NAME, "finished")]
+    gw.whose = {"ok": True, "requester": "rami", "requester_discord": "200"}
+    tell_job_ends([w], dict(zip(w.pvs, real(END + 70))).__getitem__, END + 70, sent, gw)
+    assert gw.told == [(NAME, "finished")] and w.untold == [] and len(sent) == 1
+
+
+@pytest.mark.parametrize("image", [None, JPEG])
+def test_a_ping_names_one_person_and_can_only_ping_them(image):
+    body, _ = message_body("T", "M", "info", image, "200")
+    payload = json.loads(body if image is None else body.split(b"\r\n\r\n")[1].split(b"\r\n")[0])
+    assert payload["content"] == "<@200>" and payload["allowed_mentions"] == {"users": ["200"]}
+    assert "content" not in json.loads(message_body("T", "M", "info", None)[0])
 
 
 def test_an_unreadable_pv_skips_the_poll():

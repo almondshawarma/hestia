@@ -14,7 +14,8 @@ plan.
 Deployed as the compose service `hestia-alarms`, posting to #alerts with the bot token (see
 README.md). With HESTIA_GATEWAY_HEALTH_URL set it also watches the write gateway (GatewayWatch,
 design R17). With HESTIA_PRINT_JOBS set it posts when a print ends, with a picture taken through the
-gateway (print_jobs.py). Reads only — an alarm bot never writes PVs.
+gateway (print_jobs.py), and tells the gateway, which knows if someone asked Hestia for that print and
+who to ping. Reads only — an alarm bot never writes PVs.
 """
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ from pathlib import Path
 _HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(_HERE), str(_HERE.parent / "bots")]   # the image has gateway_client.py beside us
 from gateway_client import GatewayClient, GatewayDown  # noqa: E402
-from print_jobs import JobWatch, describe  # noqa: E402
+from print_jobs import JobWatch, describe, how_it_ended  # noqa: E402
 
 _OPS = {"==": operator.eq, "!=": operator.ne, ">": operator.gt,
         "<": operator.lt, ">=": operator.ge, "<=": operator.le}
@@ -118,15 +119,20 @@ def check(rule: Rule, read, now: float):
 COLORS = {"info": 0x4A7FA5, "warning": 0xE88C2A, "critical": 0x6B1E2A}
 
 
-def message_body(title: str, message: str, severity: str, image: bytes | None) -> tuple[bytes, str]:
+def message_body(title: str, message: str, severity: str, image: bytes | None,
+                 ping: str | None = None) -> tuple[bytes, str]:
     """(body, Content-Type) of a Discord create-message or webhook call. With a picture it's
-    multipart: the JSON as `payload_json`, the JPEG as `files[0]`, shown inside the embed."""
+    multipart: the JSON as `payload_json`, the JPEG as `files[0]`, shown inside the embed. `ping` is one
+    person's Discord id; a mention inside an embed notifies nobody, so it goes in the content."""
     embed: dict = {"title": title, "description": message,
                    "color": COLORS.get(severity, COLORS["warning"])}
+    payload: dict = {"embeds": [embed]}
+    if ping:
+        payload |= {"content": f"<@{ping}>", "allowed_mentions": {"users": [str(ping)]}}
     if not image:
-        return json.dumps({"embeds": [embed]}).encode(), "application/json"
+        return json.dumps(payload).encode(), "application/json"
     embed["image"] = {"url": "attachment://picture.jpg"}
-    payload = {"embeds": [embed], "attachments": [{"id": 0, "filename": "picture.jpg"}]}
+    payload["attachments"] = [{"id": 0, "filename": "picture.jpg"}]
     edge = uuid.uuid4().hex
     return b"".join([
         f'--{edge}\r\nContent-Disposition: form-data; name="payload_json"\r\n'
@@ -137,12 +143,12 @@ def message_body(title: str, message: str, severity: str, image: bytes | None) -
 
 
 def post(url: str, headers: dict, title: str, message: str, severity: str,
-         image: bytes | None = None) -> None:
+         image: bytes | None = None, ping: str | None = None) -> None:
     """Send it; print the outcome, never raise. If a post with a picture fails (the bot may lack
     Attach Files in that channel), the text goes out without it: the words matter more."""
     line = f"[{severity.upper()}] {title} — {message}"
     for img in ([image, None] if image else [None]):
-        body, ctype = message_body(title, message, severity, img)
+        body, ctype = message_body(title, message, severity, img, ping)
         req = urllib.request.Request(url, data=body, headers={**headers, "Content-Type": ctype})
         try:
             urllib.request.urlopen(req, timeout=10).close()
@@ -159,13 +165,14 @@ class DiscordNotifier:
     def __init__(self, webhook_url: str, dry_run: bool = False):
         self.url, self.dry_run = webhook_url, dry_run
 
-    def send(self, title: str, message: str, severity: str = "warning", image: bytes | None = None):
+    def send(self, title: str, message: str, severity: str = "warning", image: bytes | None = None,
+             ping: str | None = None):
         if self.dry_run or not self.url:
             print(f"[alarms] (would notify) [{severity.upper()}] {title} — {message}"
                   f"{f' [picture, {len(image)} bytes]' if image else ''}", flush=True)
             return
         # Discord asks every API client to name itself in User-Agent
-        post(self.url, {"User-Agent": "hestia-alarms/0.1"}, title, message, severity, image)
+        post(self.url, {"User-Agent": "hestia-alarms/0.1"}, title, message, severity, image, ping)
 
 
 class BotNotifier:
@@ -202,13 +209,14 @@ class BotNotifier:
             print(f"[alarms] channel resolve failed ({exc!r})", flush=True)
         return ""
 
-    def send(self, title: str, message: str, severity: str = "warning", image: bytes | None = None):
+    def send(self, title: str, message: str, severity: str = "warning", image: bytes | None = None,
+             ping: str | None = None):
         if not self.channel_id:
             print(f"[alarms] (no channel) [{severity.upper()}] {title} — {message}", flush=True)
             return
         post(f"{self.API}/channels/{self.channel_id}/messages",
              {"Authorization": f"Bot {self.token}", "User-Agent": "hestia-alarms/0.1"},
-             title, message, severity, image)
+             title, message, severity, image, ping)
 
 
 def make_notifier(dry_run: bool):
@@ -283,9 +291,25 @@ def take_picture(gw: GatewayClient, device: str) -> tuple[bytes | None, str]:
     return img, "" if img else str(meta.get("error") or "no reason given")
 
 
+def tell_gateway(gw: GatewayClient, w: JobWatch) -> dict:
+    """Tell the gateway about the prints that ended, for their records (P12), keeping any it can't take
+    now for the next poll -> its answer about the newest: whose print that was, if it was Hestia's."""
+    answer: dict = {}
+    while w.untold and gw.secret:
+        try:
+            answer = gw.print_ended(*w.untold[0])
+        except GatewayDown:
+            return {}
+        w.untold.pop(0)
+    return answer
+
+
 def tell_job_ends(watches: list[JobWatch], read, now: float, notifier, gw: GatewayClient) -> None:
-    """One poll of every printer: post each job that just ended, with a picture if there is one."""
+    """One poll of every printer: post each job that just ended, with a picture if there is one, and a
+    ping for whoever asked Hestia for it."""
     for w in watches:
+        if w.untold:
+            tell_gateway(gw, w)
         try:
             end = w.step(read, now)
         except Exception:  # noqa: BLE001 (unreadable PV: skip this poll, as the rules do)
@@ -293,8 +317,12 @@ def tell_job_ends(watches: list[JobWatch], read, now: float, notifier, gw: Gatew
         if end:
             image, why = take_picture(gw, w.device)
             title, message, severity = describe(end)
+            w.untold.append((end.name, how_it_ended(end)))
+            whose = tell_gateway(gw, w)
+            if whose.get("requester"):
+                message += f" · for {whose['requester']}"
             notifier.send(title, message if image else f"{message}\nNo picture: {why}.",
-                          severity, image)
+                          severity, image, whose.get("requester_discord"))
 
 
 def load_rules(path: str) -> list[Rule]:

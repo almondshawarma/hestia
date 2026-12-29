@@ -19,6 +19,7 @@ from urllib.parse import quote, urlparse
 
 CONNECT_S = 1.5        # "control unavailable" must show within 2 s (design R11)
 ANSWER_S = 90.0        # a switch write can wait out a queue of others, 3 s apart, plus its readback
+START_S = 800.0        # approving a print waits for its upload, the light's warning and the printer's word
 SLICE_S = 360.0        # preparing a print waits for the slicer (at most 330 s), then a bed picture
 
 
@@ -141,13 +142,18 @@ class GatewayClient:
         answers], error}. Every step is an ordinary write: same policy, readback and log."""
         return self._call("POST", "/scene", user, {"name": name}, via)[1]
 
-    # --- print jobs (docs/design/printer-jobs.md; sim only for now, so a real gateway says 404) -----
+    # --- print jobs (docs/design/printer-jobs.md; 404 where they're switched off) --------------------
     def print_step(self, user, step: str, body: dict, via: str | None = None) -> dict:
         """prepare {model (base64), kind, preset, name} | submit {job, recommendation} |
         approve {job} | reject {job} | stop {task} -> {ok, verdict, job, error, ...}. The gateway takes
         approve, reject and stop from the Discord bot only."""
         return self._call("POST", f"/print/{step}", user, body, via,
-                          SLICE_S if step == "prepare" else ANSWER_S)[1]
+                          {"prepare": SLICE_S, "approve": START_S}.get(step, ANSWER_S))[1]
+
+    def print_ended(self, name: str, how: str) -> dict:
+        """The alarm bot only: the print of file `name` is over, `how` = finished | stopped | failed ->
+        {job, requester, requester_discord}, or an error if it wasn't one of Hestia's."""
+        return self._call("POST", "/print/ended", None, {"name": name, "how": how}, answer_s=10.0)[1]
 
     def print_jobs(self, user, via: str | None = None) -> dict:
         """-> {jobs: [...], printer: "ready" or why not, presets: {name: material}} or {error}"""

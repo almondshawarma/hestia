@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import os
 import sys
 import time
@@ -117,7 +116,7 @@ def test_the_sim_goes_through_the_real_mapping():
     assert fresh.stat.value == "idle" and fresh.prog.value == 0.0 and fresh.noz_rbv.value > 0
 
 
-# --- START: only an approved job, only when idle, and never on a real printer -----------------------
+# --- START: only an approved job, and only when idle (the real one: test_printer_start.py) -------------
 JOB, GCODE = "abcd1234", b"; sim G-code"
 
 
@@ -133,8 +132,8 @@ def start(spool, job=JOB, elapsed=p.SIM_NEVER, starter=True, times=1, trays=p.si
     """Write START:VAL `times` times on a printer in the given sim state -> (group, what was sent)."""
     sent = []
 
-    async def send(filename, gcode, tray):
-        sent.append((filename, gcode, tray))
+    async def send(ok):
+        sent.append((ok.filename, ok.gcode, ok.tray))
 
     async def go():
         _pvdb, g = p.build()
@@ -182,12 +181,11 @@ def test_never_over_a_running_job_and_the_approval_survives(tmp_path):
     assert (tmp_path / f"{JOB}.approved.json").exists()
 
 
-def test_the_real_printer_has_no_start_path(tmp_path):
-    """Until the design passes its gate: only sim_loop may set _starter."""
+def test_with_starts_off_the_approval_survives(tmp_path):
     approved(tmp_path)
     g, sent = start(tmp_path, starter=False)
-    assert sent == [] and g.start_msg.value == "start isn't built for this printer"
-    assert "_starter" not in inspect.getsource(p.cc2_loop)
+    assert sent == [] and g.start_msg.value == "starts are off for this printer"
+    assert (tmp_path / f"{JOB}.approved.json").exists()
 
 
 @pytest.mark.parametrize("change,why", [
@@ -492,9 +490,8 @@ def test_stop_does_nothing_to_another_print_or_an_idle_printer(task, elapsed):
     assert stop(task, elapsed) == (0, "", "that print isn't running")
 
 
-def test_the_real_printer_has_no_stop_path_yet():
-    assert stop("sim-0001", stopper=False) == (0, "", "stop isn't built for this printer")
-    assert "_stopper" not in inspect.getsource(p.cc2_loop)
+def test_with_stops_off_it_says_so():
+    assert stop("sim-0001", stopper=False) == (0, "", "stops are off for this printer")
 
 
 def test_a_stopped_sim_job_ends_like_the_real_one():
