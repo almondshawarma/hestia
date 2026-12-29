@@ -1,56 +1,93 @@
 # Hestia
 
-A project between roommates, firstly forest of home-built IoT lights, sensors, blinds,
-switches, etc., spoken for by **EPICS**, the control system that runs particle accelerators,
-light sources, and ITER! Every device becomes a **process variable**. This is part of a
-[homelab project](https://github.com/almondshawarma/homelab).
+**An apartment run on the same kind of control system as a particle accelerator.**
 
-## Motivation
+My roommates and I are building our own sensors, switches, and lights, and they all speak [EPICS](https://epics-controls.org), the software that runs particle accelerators, light sources, and ITER. We wanted something better than a pile of vendor apps that each phone home to a different cloud. I also wanted to learn the control system we use at the Cyclotron Institute by running one myself, and an apartment seemed like a good size to start with!
 
-Two goals at once! First, control a real apartment (mine and my roommates') with something
-better than vendor apps that each phone home to a different cloud, and secondly, the
-reason for EPICS specifically, to **learn part of the actual control-system stack used in nuclear,
-accelerator, and fusion facilities** by operating one first at apartment scale: PV naming, the
-motor record, Channel Access, Phoebus operator screens, the archiver, alarms, sequencing.
+<p align="center">
+  <img src="docs/pictures/switch-flipper.gif" width="640" alt="Wireframe of a light switch plate with a small servo beside it. The servo turns an orange arm whose end loops around the switch, pushes it up, pushes it down, and stops in the middle.">
+</p>
 
-## What's here
+*We rent, so we can't rewire the light switches. This arm flips them for us, then moves back to the middle so you can still use your hand. The plate and arm are carjo3000's [Servo Switch Plate Mount](https://www.thingiverse.com/thing:1156995) (CC BY-NC), and the servo and switch are sketched in.*
 
-- `firmware/` : ESPHome configs, one dir per node type. Field devices (ESP32) speak MQTT.
-- `ioc/` : caproto **soft IOCs**, the EPICS layer. One per device class and each bridges MQTT
-  telemetry into Channel Access PVs.
-- `bridge/` : `ca2influx` , camonitor PVs into an InfluxDB `hestia` bucket for Grafana.
-- `cad/` : 3D-printable parts (parametric OpenSCAD), e.g. the non-intrusive toggle-switch flipper.
-- `hardware/` : KiCad, the puck-carrier PCB and driver boards.
-- `calibration/` : per-device calibration recipes + stored coefficients.
-- `deploy/` : docker-compose for the MQTT broker + IOCs on the Obelisk.
+## What it does
 
-## Architecture (one line per layer)
+As of December 2026, two sensor pucks report the temperature, humidity, pressure, light, and sound, and Grafana keeps the history. We can work the wall switches, the TV, a string of globe lights, and a fan from a web page, from Discord, or by asking Claude.
 
-**Field** (ESP32 / ESPHome) → **field bus** (MQTT) → **control** (caproto IOCs → Channel
-Access PVs) → **services** (ca2influx → InfluxDB/Grafana, alarms → Telegram) →
-**interface** (Phoebus OPI, Grafana, and a thin `hestia` MCP domain so Helios AI and Claude
-can query/command the flat). See `docs/ARCHITECTURE.md` (once written!).
+![The Hestia dashboard. A cursor taps a button called Movie night. The living room light turns off, the TV turns on, Netflix opens, and a table at the bottom logs each command as confirmed.](docs/pictures/movie-night.gif)
 
-An ESP32 **cannot** run an EPICS IOC, as it's the *device*. The IOCs run centrally (Docker on
-the Obelisk). Because Channel Access is location-transparent, an IOC can later move to a
-per-room Pi with **zero client changes**.
+*One tap for movie night. This is the real software with pretend devices, showing two of its cards. The table at the bottom lists what each device said back.*
 
-## Status / Next steps
+It can also run the 3D printer. You describe a part to Claude, Hestia slices it and sends you a picture of the print bed, and nothing starts until a person taps Approve. The first three test cubes came from three prompts, and all three finished. I measured the first one at 20.05 × 20.04 × 20.00 mm, and we'd asked for 20! [How that works, and what went wrong first](docs/design/printer-jobs.md).
 
-- **Now:** one environmental puck (ESP32 + BME280) → MQTT → `ioc/puck_ioc.py` →
-  `camonitor HES:LR:BME1:TEMP`, meant to test the whole chain end-to-end.
-- **Next:** `ca2influx` → Grafana, a humidifier closed loop (RH → smart plug), globe-light
-  PWM dimming, the toggle-switch flippers, curtain + blind-tilt motion axes.
-- **Later:** Phoebus apartment OPI, access-security (`.acf`) per-room scoping, the `hestia`
-  MCP domain, Hyperion consumes apartment anomalies.
+## Try it
 
-## See also
+You don't need any hardware, just [Python](https://www.python.org/downloads/) 3.12 or 3.13.
 
-- [homelab](https://github.com/almondshawarma/homelab) : the server side (InfluxDB / Grafana / MCP / Telegram / Hyperion).
-- `car-daq`, `ionosphere-daq` : instruments (may be integrated here soon!), same sensor→feature→store pipeline.
-- **EPICS** (epics-controls.org), **caproto** (pure-Python CA), **Phoebus/CS-Studio**,
-  **ESPHome** (declarative ESP32 firmware).
+```
+git clone https://github.com/almondshawarma/hestia
+cd hestia
+pip install caproto
+python ioc/puck_ioc.py --sim
+```
 
-## License
+Leave that running, and in a second terminal, from the same folder:
 
-Software: **MIT** · Hardware: **CERN-OHL-S** · Docs: **CC-BY-SA** 
+```
+python gui/hestia_gui.py
+```
+
+![A control panel showing the temperature, humidity, pressure, light, and sound in a simulated living room, with the numbers changing](docs/pictures/simulated-puck.gif)
+
+*You should see a pretend living room, with made-up readings.*
+
+## How it works
+
+Say you tap the living room light.
+
+1. The web page can't touch the light. It asks the **gateway**, which checks who you are and logs the command under your name. Each of us can control the shared rooms and our own.
+2. The gateway sets a value called `HES:LR:SW:LIGHT:VAL`. That's Hestia, living room, switch, light, and the value we want.
+3. A small Python program called an **IOC** looks after that name. It passes the command on to an **ESP32** board as an **MQTT** message, and the board swings the arm.
+4. The board reports back, and the IOC puts the answer under a second name, `HES:LR:SW:LIGHT:RBV`, for "readback." That's the one the web page shows you.
+
+Almost everything we can control gets this pair: what we asked for, and what the device says happened. An accelerator does the same with a magnet, where one name holds the current you asked for and another holds the current that's flowing.
+
+```mermaid
+flowchart TB
+  web["Web page"] --> gw
+  discord["Discord"] --> gw
+  claude["Your own Claude"] --> gw
+  gw["<b>Gateway</b><br/>Who's asking?<br/>Are they allowed?<br/>Did the device answer?"]
+  gw <-->|EPICS| ioc["<b>IOCs</b><br/>One per kind of device.<br/>They name everything."]
+  ioc <-->|MQTT| esp["<b>Things we built</b><br/>sensor pucks, switch arms"]
+  ioc <-->|Wi-Fi| bought["<b>Things we bought</b><br/>TV, fan, dimmer, printer"]
+  ioc -->|EPICS| watch["<b>Always listening</b><br/>Grafana, Discord alarms"]
+```
+
+Everything else only knows the names. We could swap the TV for another brand by writing one new driver, and the web page, Discord, and Claude wouldn't need to change.
+
+## What isn't working yet
+
+- **The switch can't tell if the light is on.** The readback comes from the board after it moves the arm. If the arm missed, it would still say "on." The sensor puck in the same room measures light, so I'd like to try checking one against the other.
+- **No sensor controls anything yet.** Hestia only does what somebody asks for or schedules. The first feedback loop will probably be humidity, but the boards need their own limits first, so a crashed server can't leave something running.
+- **The fan drops offline.** It locks up when our driver reconnects too often. A version that opens one connection and keeps it is in progress.
+- **The pucks don't have a case.** The board warms up and can throw the thermometer off by 1 to 3 °C, so the case has to keep them apart.
+- **The curtains and blinds** don't move. That part isn't written.
+
+## Where to go next
+
+| If you want to | Start with |
+|---|---|
+| Build a sensor like ours | [Setting up a puck](docs/PUCK-SETUP.md) |
+| Add your own kind of TV, light, or fan | [The IOCs](ioc/README.md) |
+| See how the pieces fit | [Architecture](docs/ARCHITECTURE.md) |
+| Read the names of everything | [The naming rules](docs/NAMING.md) |
+| See how we decide something is safe to build | [The write gateway's design](docs/design/write-gateway.md) |
+| Compare it with ITER's rulebook | [What we borrow from ITER](docs/ITER-PCDH.md) |
+| Read what went wrong along the way | [Build journal](docs/BUILD-JOURNAL.md) |
+
+## Thanks
+
+Hestia is built by [me and my roommates](https://github.com/almondshawarma/hestia/graphs/contributors). Claude definitely helps with some of the code, and I review the designs and test them on the real devices. It runs on [Helios](https://github.com/almondshawarma/helios), the homelab we share, and it stands on [EPICS](https://epics-controls.org), [caproto](https://caproto.github.io/caproto/), and [ESPHome](https://esphome.io).
+
+Software is [MIT](LICENSE), hardware is CERN-OHL-S, and the docs are CC-BY-SA. The switch arm animation is CC BY-NC, like the parts it shows.
