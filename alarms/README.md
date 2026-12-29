@@ -30,6 +30,9 @@ no rule fires or clears on it.
 `how_it_ended()` names it: "failed" if the printer reported a fault, "stopped" if it was seen stopping or
 ended short of 100 %, "finished" otherwise. A power cut mid-print may read as "stopped".
 
+If someone asked Hestia for that print, the message names and pings them. The bot tells the gateway how the
+print ended, which goes in the job's record, and the gateway answers whose it was.
+
 The picture comes from the write gateway, so it's logged like everyone's. Put the same random
 `HESTIA_GW_SECRET_ALARMS` in `deploy/.env` for both; without it the message goes out as text and says
 so. The bot also needs **Attach Files** in the channel; if Discord refuses the picture, the text is

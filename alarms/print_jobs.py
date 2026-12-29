@@ -93,6 +93,7 @@ class JobWatch:
         self._job: _Running | None = None
         self._over_since: float | None = None
         self._watched_idle = False          # seen between jobs, so the next start is a real start
+        self.untold: list[tuple[str, str]] = []     # (name, outcome) the gateway hasn't heard yet
 
     def step(self, read, now: float) -> JobEnd | None:
         stat, name, progress, layer, layers, nozzle = (read(pv) for pv in self.pvs)

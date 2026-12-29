@@ -337,7 +337,8 @@ def test_print_tools_arent_listed_unless_print_jobs_are_on():
         out = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True,
                              env={**os.environ, "HESTIA_MCP_PRINT": flag})
         assert out.stdout.strip() == n, out.stderr
-    assert "HESTIA_MCP_PRINT" not in (REPO / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
+    assert 'HESTIA_MCP_PRINT: "${HESTIA_MCP_PRINT:-}"' in (
+        REPO / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
 
 
 def test_printer_status_is_the_whole_printer_in_one_call(remote):

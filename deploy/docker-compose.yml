@@ -64,7 +64,13 @@ services:
     environment:
       HESTIA_PRINTER_HOST: "192.168.8.223"
       HESTIA_PRINTER_AREA: "LR"     # printer lives in the living room (docs/NAMING.md)
-      HESTIA_PRINTER_LIGHT: "1"     # allow its chamber light (LIGHT:VAL), and nothing else on it
+      HESTIA_PRINTER_LIGHT: "1"     # allow its chamber light (LIGHT:VAL)
+      # Print jobs (docs/design/printer-jobs.md): off until each is "1" in ./.env. Start needs stop.
+      HESTIA_PRINTER_STOP: "${HESTIA_PRINTER_STOP:-}"
+      HESTIA_PRINTER_START: "${HESTIA_PRINTER_START:-}"
+      HESTIA_PRINT_SPOOL: "/spool"
+    volumes:
+      - hestia_print_spool:/spool   # approved jobs, from the gateway
     command: ["python", "printer_ioc.py", "--cc2"]
 
   # Servo wall-switch flipper IOC (HES:LR:SW:LIGHT:*). Same image as the puck IOC. Subscribes to
@@ -128,7 +134,7 @@ services:
       HESTIA_GW_SECRET_WEB: "${HESTIA_GW_SECRET_WEB:-}"
       HESTIA_GW_SECRET_BOT: "${HESTIA_GW_SECRET_BOT:-}"
       HESTIA_GW_SECRET_MCP: "${HESTIA_GW_SECRET_MCP:-}"
-      HESTIA_GW_SECRET_ALARMS: "${HESTIA_GW_SECRET_ALARMS:-}"   # pictures of shared areas only
+      HESTIA_GW_SECRET_ALARMS: "${HESTIA_GW_SECRET_ALARMS:-}"   # pictures of shared areas, and how a print ended
       # TV screenshots (docs/design/tv-screenshot.md): where each TV's capture service is, and its
       # key. Both from deploy/.env; unset = POST /screenshot answers 404 for every TV.
       HESTIA_SCREENS: "${HESTIA_SCREENS:-}"
@@ -136,6 +142,11 @@ services:
       # Device cameras (docs/design/printer-jobs.md): "HES:LR:PRINT1=http://<printer>:8080/", from
       # deploy/.env (an address stays out of git). Unset = POST /snapshot answers 404 for a camera.
       HESTIA_CAMERAS: "${HESTIA_CAMERAS:-}"
+      # Print jobs: off until HESTIA_PRINT is "1" in ./.env. They need hestia-slicer running, and the
+      # printer's own switches above.
+      HESTIA_PRINT: "${HESTIA_PRINT:-}"
+      HESTIA_PRINT_SPOOL: "/spool"
+      HESTIA_SLICER_DIR: "/slice"
       # The PV list is imported from the IOC modules, so the printer's area must match its IOC's.
       HESTIA_PRINTER_AREA: "LR"
     volumes:
@@ -143,13 +154,15 @@ services:
       # saves by replacing the file would leave the gateway reading the stale policy forever.
       - ../bots:/policy:ro
       - hestia_gateway_data:/data   # the changelog (back this up)
+      - hestia_print_spool:/spool   # sliced and approved jobs, for the printer's IOC
+      - hestia_slicer:/slice        # models in, G-code out
     depends_on: [hestia-ioc-puck]
 
   # The slicer: a model in, G-code out, through a folder it shares with the gateway (slicer/README.md).
   # Its limits are the point (docs/design/printer-jobs.md, P16): a model is someone's program, so it
   # gets no network, none of the house's files, and no way to take the server's memory.
-  # Behind a profile, so `docker compose up -d` leaves it alone: print jobs are still off (the gateway
-  # has neither this volume nor its print settings until the design's review gate passes).
+  # Behind a profile, so `docker compose up -d` leaves it alone until print jobs are switched on:
+  #   docker compose --profile print up -d hestia-slicer
   #   docker compose run --rm hestia-slicer --selftest
   hestia-slicer:
     build:
@@ -229,6 +242,7 @@ services:
       HESTIA_INFLUX_ORG: "${HESTIA_INFLUX_ORG:-}"
       HESTIA_INFLUX_BUCKET: "${HESTIA_INFLUX_BUCKET:-}"
       HESTIA_ROOM_OCCUPANTS: "${HESTIA_ROOM_OCCUPANTS:-}"
+      HESTIA_MCP_PRINT: "${HESTIA_MCP_PRINT:-}"       # "1" lists the print tools
     depends_on: [hestia-gateway]
 
   # Alarm bot — polls PVs, posts threshold breaches to #alerts via the bot token (REST-only, so no
@@ -261,4 +275,5 @@ volumes:
   hestia_mqtt_log:
   hestia_tv_token:
   hestia_gateway_data:
+  hestia_print_spool:
   hestia_slicer:

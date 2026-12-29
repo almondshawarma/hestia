@@ -4,7 +4,7 @@ Turns a model (`.scad` or `.stl`) into G-code for the living-room printer, on th
 container that can't reach anything. Why it's built this way:
 [`docs/design/printer-jobs.md`](../docs/design/printer-jobs.md) (P5, P6, P16, and "What the slicer needs").
 
-**It isn't switched on.** Print jobs are still simulator-only, so nothing asks it for anything yet.
+It runs only where print jobs are switched on: `docker compose --profile print up -d hestia-slicer`.
 
 ```
 gateway ──▶ shared folder: a model and a preset name ──▶ worker ──▶ OpenSCAD ──▶ ElegooSlicer

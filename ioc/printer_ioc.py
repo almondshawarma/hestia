@@ -17,9 +17,11 @@ Config (env; keep the access code OUT of git — public repo):
     HESTIA_PRINTER_LIGHT        "1" to allow the chamber light only (LIGHT:VAL); nothing else opens
     HESTIA_PRINTER_AREA         PV area code (default LR — the printer lives in the living room;
                                 see docs/NAMING.md)
-    HESTIA_PRINT_SPOOL          the gateway's folder of approved jobs (print_spool.py). SIM ONLY for
-                                now: starting the real printer isn't built, and won't be until
-                                docs/design/printer-jobs.md passes its review gate
+    HESTIA_PRINTER_STOP         "1" to allow STOP:VAL (stop the print with this task id)
+    HESTIA_PRINTER_START        "1" to allow START:VAL (print a job a resident approved). Needs
+                                HESTIA_PRINTER_STOP too: no starting what can't be stopped
+                                (docs/design/printer-jobs.md, P14)
+    HESTIA_PRINT_SPOOL          the gateway's folder of approved jobs (print_spool.py); START needs it
 
 Usage
 -----
@@ -35,6 +37,7 @@ import argparse
 import asyncio
 import json
 import os
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,6 +58,9 @@ SILENT_S = 25.0     # no answer for this long: every reading goes INVALID. Under
 TRAYS = 4           # one CANVAS unit. Numbered from 1, as on the printer's screen; the printer counts from 0
 TRAY_POLL_S = 30.0  # what's in them is a request of its own (P13: never within POLL_S of another)
 TRAY_WAIT_S = 8.0   # its answer has this long, so a lost one can't silence the readings above
+UPLOAD_S = 600.0    # TBD: 0.2 MB took 2 s; nobody has timed a big one (a 7 h print is 38 MB)
+BLINK_S = 20.0      # the light blinks this long before a start moves anything (design, §5)
+SEND_S = 15.0       # how long to wait for the printer to answer the start command
 
 
 def _reading(**kw):
@@ -153,7 +159,8 @@ class Printer(PVGroup):
                            doc="the last job this IOC sent to the printer (sent, not yet printing: "
                                "JOB, TASKID and STAT say that)")
     start_msg = pvproperty(value="", name="START:MSG", dtype=ChannelType.STRING, read_only=True,
-                           doc="why the last START:VAL was refused; empty if it was sent")
+                           doc="why the last START:VAL was refused; or, if it was sent (START:RBV), what "
+                               "went wrong with the printer's answer; else empty")
 
     # Stopping one print, named by its TASKID, so a late command can't stop the print after it (P14).
     stop_val = pvproperty(value="", name="STOP:VAL", dtype=ChannelType.STRING,
@@ -170,12 +177,16 @@ class Printer(PVGroup):
     # The light has its own permission (HESTIA_PRINTER_LIGHT), so allowing it opens nothing else:
     # what switches it while connected and allowed, else None.
     _set_light = None
-    # START: the folder, and what sends a job to the printer. Only the sim sets _starter, so START
-    # can't reach a real printer whatever the env, the gateway or a stray caput says.
+    # START: the folder, and what sends an approved job to the printer; None while starts are off.
     _spool: Path | None = None
     _starter = None
-    # STOP: likewise what stops the running job, and likewise only the sim sets it for now.
+    _starting = False               # one at a time: an upload can take minutes
+    # STOP: likewise what stops the running job.
     _stopper = None
+    # When it was last in use, or we couldn't tell (monotonic). A start needs it idle all along.
+    _used = float("-inf")
+    _asked = float("-inf")          # when we last asked the printer something, and whose turn is next
+    _turns: asyncio.Lock
     # When the printer last answered (monotonic), and whether that's too long ago to believe.
     _heard: float | None = None
     _silent = False
@@ -189,8 +200,16 @@ class Printer(PVGroup):
             await self.alarms["reading"].write(status=AlarmStatus.NO_ALARM, severity=AlarmSeverity.NO_ALARM)
             print("[printer] answering; readings valid", flush=True)
 
+    async def turn(self) -> None:
+        """Wait for our turn to ask the printer something: one request per POLL_S (P13), first come,
+        first served. It spaces the asking, not the answers, so a lost answer can't hold up a stop."""
+        async with self._turns:
+            await asyncio.sleep(max(0.0, self._asked + POLL_S - time.monotonic()))
+            self._asked = time.monotonic()
+
     async def lost(self) -> None:
         """The printer isn't answering: keep the last values, and say they aren't live (P15)."""
+        self._used = time.monotonic()
         if not self._silent:
             self._silent = True
             await self.alarms["reading"].write(status=AlarmStatus.COMM, severity=AlarmSeverity.INVALID_ALARM)
@@ -221,6 +240,14 @@ class Printer(PVGroup):
         if stat not in ("loaded", "in use"):
             return f"tray {ok.tray} is {stat or 'unknown'}"
         return "" if (mat, color) == (ok.material, ok.color) else f"tray {ok.tray} isn't what was approved"
+
+    def busy(self) -> str:
+        """Why nothing may start now, or "": never over a job, whoever started it (P3)."""
+        if self._silent:
+            return "the printer isn't answering"
+        if self.stat.value != "idle" or self.job.value:
+            return "printer busy"
+        return "the printer reports a fault" if self.alm.value else ""
 
     async def _require_control(self, what: str):
         """Return the connected printer if writes are allowed, else log why and return None."""
@@ -295,28 +322,33 @@ class Printer(PVGroup):
 
     @start.putter
     async def start(self, instance, value):
-        job = str(value).strip()
+        """Answers once the start command has gone, which is after the upload: minutes, for a big one."""
+        job, mine = str(value).strip(), False
         try:
             if self._starter is None:
-                raise print_spool.NotApproved("start isn't built for this printer")
+                raise print_spool.NotApproved("starts are off for this printer")
             if self._spool is None:
                 raise print_spool.NotApproved("no spool configured")
-            if self._silent:
-                raise print_spool.NotApproved("the printer isn't answering")
-            # last check, at the lowest layer: never over a job, whoever started it (P3)
-            if self.stat.value != "idle" or self.job.value:
-                raise print_spool.NotApproved("printer busy")
+            if self._starting:
+                raise print_spool.NotApproved("another start is under way")
+            if why := self.busy():      # the last checks, at the lowest layer
+                raise print_spool.NotApproved(why)
+            self._starting = mine = True
             ok = print_spool.claim(self._spool, job, time.time())
             if why := self.tray_refusal(ok):
                 raise print_spool.NotApproved(why)
-            await self._starter(ok.filename, ok.gcode, ok.tray)
+            note = await self._starter(ok) or ""
         except Exception as exc:  # noqa: BLE001 (a refusal or a failed upload: say so, don't raise)
             why = str(exc) if isinstance(exc, print_spool.NotApproved) else f"start failed: {exc!r}"
             print(f"[printer] START {job!r} refused: {why}", flush=True)
             await self.start_msg.write(why[:39])
             return value
-        print(f"[printer] START {job}: sent {ok.filename}, tray {ok.tray}", flush=True)
-        await self.start_msg.write("")
+        finally:
+            if mine:
+                self._starting = False
+        print(f"[printer] START {job}: sent {ok.filename}, tray {ok.tray}{': ' + note if note else ''}",
+              flush=True)
+        await self.start_msg.write(note[:39])
         await self.start_rbv.write(job)
         return value
 
@@ -324,7 +356,7 @@ class Printer(PVGroup):
     async def stop_val(self, instance, value):
         """Tried even when the readings are INVALID: a printer that has gone quiet may still hear it."""
         task = str(value).strip()
-        why = ("stop isn't built for this printer" if self._stopper is None else
+        why = ("stops are off for this printer" if self._stopper is None else
                "that print isn't running" if not task or task != self.taskid.value else "")
         if not why:
             try:
@@ -340,6 +372,7 @@ class Printer(PVGroup):
 
 def build() -> tuple[dict, Printer]:
     group = Printer(prefix=f"{PREFIX}:{AREA}:PRINT{INDEX}:")
+    group._turns = asyncio.Lock()
     return group.pvdb, group
 
 
@@ -421,6 +454,8 @@ async def _push_status(g: Printer, st) -> None:
     await g.fil.write(int(cc.get("filament_detected", 0) or 0))
     await g.alm.write(1 if cc.get("exception_status") else 0)
     await g.light_rbv.write(int((raw.get("LightStatus", {}) or {}).get("SecondLight", 0) or 0))
+    if g.stat.value not in ("idle", "uploading") or g.job.value:
+        g._used = time.monotonic()
     await g.heard()
 
 
@@ -453,27 +488,111 @@ async def watch_silence(group: Printer, limit_s: float = SILENT_S) -> None:
             await group.lost()
 
 
-async def cc2_loop(group: Printer, host: str, access_code: str, control: bool,
-                   light: bool = False) -> None:
+# --- starting and stopping the real printer (docs/design/printer-jobs.md) ------------------------------
+def start_params(filename: str, tray: int) -> dict:
+    """What method 1020 needs to print from `tray` (1 to 4, as on the screen; the printer counts from
+    0). All three slot_map fields matter: it accepts a partial entry, and then picks a tray itself
+    (measured, 2026-12-28: a print came out in the wrong color)."""
+    return {"storage_media": "local", "filename": filename,
+            "config": {"printer_check": True,           # level the bed first
+                       "slot_map": [{"t": 0, "canvas_id": 0, "tray_id": tray - 1}]}}
+
+
+def _connected(group: Printer):
+    """The connection in use now: a long upload can outlive the one it began on."""
+    if group._printer is None:
+        raise print_spool.NotApproved("the printer isn't connected")
+    return group._printer
+
+
+async def _upload(group: Printer, ok: print_spool.Approved) -> None:
+    """Over HTTP, so it's apart from the requests P13 spaces out, and the readings go on meanwhile."""
+    began = time.monotonic()
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "job.gcode"       # the bytes whose hash was checked, not the spool's file
+        await asyncio.to_thread(path.write_bytes, ok.gcode)
+        try:
+            await asyncio.wait_for(_connected(group).upload_file(path, remote_name=ok.filename, timeout=60.0),
+                                   UPLOAD_S)
+        except asyncio.TimeoutError:
+            raise print_spool.NotApproved(f"upload took over {UPLOAD_S:.0f} s") from None
+    print(f"[printer] uploaded {ok.filename}: {len(ok.gcode) / 1e6:.1f} MB in "
+          f"{time.monotonic() - began:.0f} s", flush=True)
+
+
+async def _blink(group: Printer) -> None:
+    """Tell anyone with their hands in the printer that it's about to move, then put the light back."""
+    was = on = bool(group.light_rbv.value)
+    until = time.monotonic() + BLINK_S
+    try:
+        while time.monotonic() < until:
+            await group.turn()
+            await _connected(group).set_light(not on)
+            on = not on
+    finally:
+        if on != was:
+            await group.turn()
+            await _connected(group).set_light(was)
+
+
+async def cc2_start(group: Printer, ok: print_spool.Approved) -> str:
+    """Upload, warn, look again, start. Raises if nothing was started. Returns what went wrong with the
+    printer's answer, or "": once the command has gone, only its readings can say if it's printing."""
+    began = time.monotonic()
+    _connected(group)
+    await _upload(group, ok)
+    await _blink(group)
+    await group.turn()
+    await _push_trays(group, await asyncio.wait_for(_connected(group).canvas_status(), TRAY_WAIT_S))
+    await group.turn()
+    await _push_status(group, await _connected(group).status())
+    await group.turn()
+    if why := group.busy() or group.tray_refusal(ok):
+        raise print_spool.NotApproved(why)
+    if group._used >= began:            # someone may have left a part on the bed since the picture
+        raise print_spool.NotApproved("the printer was used meanwhile")
+    try:                                # pycentauri's own start_print can't name a tray
+        await _connected(group)._cc2_request(1020, start_params(ok.filename, ok.tray), timeout=SEND_S)
+    except print_spool.NotApproved:
+        raise
+    except Exception as exc:  # noqa: BLE001 (it may have got there)
+        return str(exc) or repr(exc)
+    return ""
+
+
+async def cc2_stop(group: Printer) -> None:
+    await group.turn()
+    await _connected(group).stop()
+
+
+async def cc2_loop(group: Printer, host: str, access_code: str, control: bool, light: bool = False,
+                   stop: bool = False, start: bool = False) -> None:
     """Connect to the CC2 via pycentauri and stream status into the PVs (reconnect forever)."""
     try:
         from pycentauri import CC2Printer  # lazy so --sim/--list-pvs need no pycentauri
     except ImportError:
         raise SystemExit("pycentauri not installed → pip install pycentauri (or use --sim)")
+    if start and not stop:          # not a reason to exit: the readings and their alarms still matter
+        print("[printer] HESTIA_PRINTER_START needs HESTIA_PRINTER_STOP: starts stay off", flush=True)
+        start = False
+    group._stopper = (lambda: cc2_stop(group)) if stop else None
+    group._starter = (lambda ok: cc2_start(group, ok)) if start else None
+    allowed = ", ".join(n for n, on in (("setpoints and CMD", control), ("light", control or light),
+                                        ("stop", stop), ("start", start)) if on) or "nothing (read-only)"
 
     while True:
         printer = None
         try:
             printer = await CC2Printer.connect(host, access_code=access_code,
-                                               enable_control=control or light, push_period_ms=2000)
-            # pycentauri has one switch for every command, so with only the light allowed it's our
-            # own _control that keeps the rest shut.
+                                               enable_control=control or light or stop or start,
+                                               push_period_ms=2000)
+            # pycentauri has one switch for every command, so it's our own flags that keep the rest shut
             group._printer, group._control = printer, control
             group._set_light = printer.set_light if control or light else None
-            print(f"[printer] connected {host} (control={'ON' if control else 'read-only'}"
-                  f"{', light allowed' if light and not control else ''})", flush=True)
+            print(f"[printer] connected {host}; allowed: {allowed}", flush=True)
             first, trays_at = True, float("-inf")
             while True:
+                await group.turn()
                 st = await printer.status()
                 if first:  # dump the raw payload once so we can verify/refine the field mapping
                     print("[printer] first status.raw:", json.dumps(st.raw)[:1000], flush=True)
@@ -482,6 +601,7 @@ async def cc2_loop(group: Printer, host: str, access_code: str, control: bool,
                 await asyncio.sleep(POLL_S)
                 if time.monotonic() - trays_at >= TRAY_POLL_S:
                     trays_at = time.monotonic()
+                    await group.turn()
                     try:
                         await _push_trays(group, await asyncio.wait_for(printer.canvas_status(), TRAY_WAIT_S))
                     except Exception as exc:  # noqa: BLE001 (its own request: the readings go on)
@@ -611,9 +731,9 @@ async def sim_loop(group: Printer, idle: bool = False, speed: float = 1.0,
         if not answering():
             raise ConnectionError("no answer")
 
-    async def starter(filename: str, _gcode: bytes, tray: int):
+    async def starter(ok: print_spool.Approved):
         told()
-        now.update(t0=time.monotonic(), job=filename, n=now["n"] + 1, stopped=None, tray=tray)
+        now.update(t0=time.monotonic(), job=ok.filename, n=now["n"] + 1, stopped=None, tray=ok.tray)
         await push()                    # so a second START right behind this one finds it busy
 
     async def stopper():
@@ -648,13 +768,13 @@ def main(sim: bool = False, cc2_host: str | None = None, sim_idle: bool = False,
     interfaces = os.environ.get("EPICS_CAS_INTF_ADDR_LIST", "").split() or ["127.0.0.1"]
     if cc2_host:
         code = os.environ.get("HESTIA_PRINTER_ACCESS_CODE", "")
-        control = os.environ.get("HESTIA_PRINTER_CONTROL", "").lower() in ("1", "true", "yes", "on")
         if not code:
             raise SystemExit("set HESTIA_PRINTER_ACCESS_CODE (from the printer touchscreen) for --cc2")
-        light = os.environ.get("HESTIA_PRINTER_LIGHT", "").lower() in ("1", "true", "yes", "on")
-        allowed = "control" if control else "light only" if light else "read-only"
-        source, hook = f"CC2 {cc2_host} ({allowed})", \
-            _startup_hook(group, SILENT_S, cc2_loop, cc2_host, code, control, light)
+        control, light, stop, start = (
+            os.environ.get(f"HESTIA_PRINTER_{what}", "").lower() in ("1", "true", "yes", "on")
+            for what in ("CONTROL", "LIGHT", "STOP", "START"))
+        source, hook = f"CC2 {cc2_host}", \
+            _startup_hook(group, SILENT_S, cc2_loop, cc2_host, code, control, light, stop, start)
     elif sim:
         source, hook = "SIM (synthetic)", \
             _startup_hook(group, SILENT_S / sim_speed, sim_loop, sim_idle, sim_speed, sim_unplug)

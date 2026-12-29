@@ -87,19 +87,27 @@ class PrintButton(discord.ui.DynamicItem[discord.ui.Button],
         return cls(match["step"], match["job"])
 
     async def callback(self, interaction: discord.Interaction):
-        await interaction.response.defer()          # a confirmed start takes longer than Discord's 3 s
+        if self.step == "approve":      # an upload can take minutes, and one tap is enough
+            was = interaction.message.content if interaction.message else ""
+            await interaction.response.edit_message(view=None, content=(
+                f"⏳ {interaction.user.display_name} approved it. Sending it to the printer; its light "
+                "blinks for 20 s before anything moves."))
+        else:
+            await interaction.response.defer()
         try:
             answer = await asyncio.to_thread((self.gw or GatewayClient("bot")).print_step,
                                              interaction.user.id, self.step, {"job": self.job})
-        except GatewayDown:
-            answer = {"verdict": "error", "error": "the gateway is down: nothing was started",
-                      "state": "waiting"}
+        except GatewayDown:             # or it's up, and only its answer is missing
+            answer = {"verdict": "error", "state": "waiting", "error": "Hestia didn't answer"
+                      + (", so it may still start: look at the printer" if self.step == "approve" else "")}
         text, decided = outcome(self.step == "approve", interaction.user.display_name, answer)
         if decided:
             started = answer.get("verdict") == "confirmed" and answer.get("task_id")
             await interaction.edit_original_response(content=text,
                                                      view=stop_view(started) if started else None)
         else:                                       # only to them; the card stays for the others
+            if self.step == "approve":
+                await interaction.edit_original_response(content=was, view=buttons(self.job))
             await interaction.followup.send(text, ephemeral=True)
 
 

@@ -152,8 +152,8 @@ HES:LR:PRINT1:TRAY:ACT  the tray in the head, 1-4, 0 = none        (read)
 HES:LR:PRINT1:NOZ:VAL   nozzle setpoint / :RBV measured / :TGT active target  (write/read/read)
 HES:LR:PRINT1:LIGHT:VAL chamber light 0/1 / :RBV what the printer reports  (write/read)
 HES:LR:PRINT1:CMD:VAL   job control: pause | resume | stop         (write)
-HES:LR:PRINT1:START:VAL approved job id to print / :RBV last one sent / :MSG why not  (gateway only; sim for now)
-HES:LR:PRINT1:STOP:VAL  TASKID of the print to stop / :RBV last one sent / :MSG why not  (gateway only; sim for now)
+HES:LR:PRINT1:START:VAL approved job id to print / :RBV last one sent / :MSG why not  (gateway only)
+HES:LR:PRINT1:STOP:VAL  TASKID of the print to stop / :RBV last one sent / :MSG why not  (gateway only)
 HES:BA:LEAK1:ALM        bathroom leak alarm
 HES:EXT:RAD1:CPM        balcony background radiation
 HES:SYS:PWR:W           whole-apartment power draw

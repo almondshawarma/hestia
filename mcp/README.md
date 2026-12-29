@@ -10,7 +10,7 @@ printer's own camera, or a TV's screen). Both are reads, logged under your name.
 everything the 3D printer reports in one call, including what's in its four trays and whether it's
 answering at all.
 
-Where print jobs are on (`HESTIA_MCP_PRINT=1`; the simulated printer only, for now): `print_prepare`
+Where print jobs are on (`HESTIA_MCP_PRINT=1`): `print_prepare`
 (slice a model, get the bed picture), `print_submit` (ask for approval) and `print_jobs` (which also lists the pictures taken while a job printed). The first two
 need the same opt-in as `set_pv`. No tool approves or stops a print, and the gateway refuses both from
 here: a resident does that on Discord ([design](../docs/design/printer-jobs.md)).
