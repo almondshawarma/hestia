@@ -31,6 +31,7 @@ Usage
     python fan_ioc.py --sim
     python fan_ioc.py --list-pvs
     python fan_ioc.py --probe RMB:FAN1=tuya@<ip>       # connect, read once, print
+                                                       # (a Tuya fan refuses while an IOC is connected)
     HESTIA_FAN_CONTROL=1 HESTIA_FANS="RMB:FAN1=tuya@<ip>" python fan_ioc.py
 """
 from __future__ import annotations
@@ -40,6 +41,7 @@ import asyncio
 import dataclasses
 import json
 import os
+import time
 
 from caproto import AlarmSeverity, AlarmStatus, ChannelType
 from caproto.server import PVGroup, pvproperty, run
@@ -95,6 +97,10 @@ class Fan(PVGroup):
         super().__init__(*args, **kwargs)
         self.spec, self.driver, self.control = spec, driver, control
         self.kick = asyncio.Event()
+        self.owes_timer = False             # Hestia turned it on, and its off timer isn't set yet
+        self.offline_since: float | None = None
+        self.reason = ""
+        self.connections, self.connections_said = 0, 0.0
 
     def _log(self, msg: str) -> None:
         print(f"[fan {self.spec.area}:{self.spec.dev}] {msg}", flush=True)
@@ -116,16 +122,22 @@ class Fan(PVGroup):
     @pwr_val.putter
     async def pwr_val(self, instance, value):
         on = int(value) != 0
-        if await self._command(f"power {'on' if on else 'off'}", self.driver.set_power, on) and on:
-            await self.ensure_timer()
+        if await self._command(f"power {'on' if on else 'off'}", self.driver.set_power, on):
+            self.owes_timer = on
+            if on:
+                await self.ensure_timer()
         return int(on)
 
     async def ensure_timer(self) -> None:
-        """D9: a remote "on" leaves the fan with its own off timer running."""
+        """D9: a remote "on" leaves the fan with its own off timer running. If the fan can't be read,
+        set the timer anyway; if that fails too, the poll tries again until it has worked."""
         st = await asyncio.to_thread(self.driver.read_state)
-        if st.reachable and not st.timer_h:
-            h = auto_off_h(self.driver)
-            await self._command(f"auto-off timer {h} h (safe state)", self.driver.set_timer, h)
+        if st.reachable and st.timer_h:
+            self.owes_timer = False
+            return
+        h = auto_off_h(self.driver)
+        if await self._command(f"auto-off timer {h} h (safe state)", self.driver.set_timer, h):
+            self.owes_timer = False
 
     @spd_val.putter
     async def spd_val(self, instance, value):
@@ -177,6 +189,30 @@ class Fan(PVGroup):
         await self._rbv(self.temp, get(st.temp_c), 0.0)
         await self.stat.write("sim" if sim else "offline" if not r else "on" if st.on else "off")
 
+    def note(self, st: FanState) -> None:
+        """Log when the fan goes away, why, and when it comes back: once each, not every poll."""
+        if not st.reachable:
+            why = st.extra.get("error") or "no answer"
+            if self.offline_since is None:
+                self.offline_since = time.monotonic()
+            if why != self.reason:
+                self.reason = why
+                self._log(f"offline: {why}")
+            return
+        if self.offline_since is not None:
+            self._log(f"back after {(time.monotonic() - self.offline_since) / 60:.0f} min")
+            self.offline_since, self.reason = None, ""
+        n = st.extra.get("connections", 0)
+        if n > self.connections and time.monotonic() - self.connections_said > 3600:
+            self._log(f"connections opened since the start: {n}")
+            self.connections, self.connections_said = n, time.monotonic()
+
+    async def refresh(self, sim: bool) -> FanState:
+        st = await asyncio.to_thread(self.driver.read_state)
+        self.note(st)
+        await self.publish(st, sim)
+        return st
+
     async def loop(self, sim: bool) -> None:
         while True:
             try:
@@ -188,12 +224,17 @@ class Fan(PVGroup):
                           f"control={'ON' if self.control else 'read-only'}")
                 break
             except Exception as exc:  # noqa: BLE001
-                await self.publish(FanState(), sim)
-                self._log(f"connect failed ({exc!r}); retry in {RECONNECT_S:.0f}s")
+                st = FanState(extra={"error": str(exc) or repr(exc)})
+                self.note(st)
+                await self.publish(st, sim)
                 await asyncio.sleep(RECONNECT_S)
         while True:
-            st = await asyncio.to_thread(self.driver.read_state)
-            await self.publish(st, sim)
+            st = await self.refresh(sim)
+            if self.owes_timer and st.reachable:
+                if st.on:
+                    await self.ensure_timer()
+                else:
+                    self.owes_timer = False
             try:
                 await asyncio.wait_for(self.kick.wait(), timeout=POLL_S)
             except asyncio.TimeoutError:
@@ -201,7 +242,7 @@ class Fan(PVGroup):
             self.kick.clear()
             for delay in SETTLE_S:
                 await asyncio.sleep(delay)
-                await self.publish(await asyncio.to_thread(self.driver.read_state), sim)
+                await self.refresh(sim)
 
 
 def build(specs: list[Spec], control: bool = False, env=None) -> tuple[dict, list[Fan]]:

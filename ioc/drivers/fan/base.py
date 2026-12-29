@@ -42,7 +42,8 @@ class FanDriver(ABC):
 
     @abstractmethod
     def read_state(self) -> FanState:
-        """Must not raise for an unreachable fan: return reachable=False."""
+        """Must not raise for an unreachable fan: return reachable=False, with the reason in
+        extra["error"]. The IOC logs that when it changes, so keep countdowns and times out of it."""
 
     @abstractmethod
     def set_power(self, on: bool) -> None: ...
