@@ -20,6 +20,8 @@ As of December 2026, two sensor pucks report the temperature, humidity, pressure
 
 It can also run the 3D printer. You describe a part to Claude, Hestia slices it and sends you a picture of the print bed, and nothing starts until a person taps Approve. The first three test cubes came from three prompts, and all three finished. I measured the first one at 20.05 × 20.04 × 20.00 mm, and we'd asked for 20! [How that works, and what went wrong first](docs/design/printer-jobs.md).
 
+Claude reaches all of this through [MCP](https://modelcontextprotocol.io), a standard way to give an AI tools. Our parts list, [Part-DB](https://github.com/Part-DB/Part-DB-server), lives next to Hestia on [Helios](https://github.com/almondshawarma/helios/blob/main/docs/WHAT-I-RUN.md), my homelab, and Claude can use that too. So one conversation can go from "do we have a voltage regulator?" to printing the case for it. The [house plugin](plugins/house/README.md) is how my roommates connect theirs. We're still logging all the parts.
+
 ## Try it
 
 You don't need any hardware, just [Python](https://www.python.org/downloads/) 3.12 or 3.13.
@@ -57,6 +59,7 @@ flowchart TB
   web["Web page"] --> gw
   discord["Discord"] --> gw
   claude["Your own Claude"] --> gw
+  claude --> parts["<b>Part-DB</b><br/>Our parts and tools,<br/>on Helios."]
   gw["<b>Gateway</b><br/>Who's asking?<br/>Are they allowed?<br/>Did the device answer?"]
   gw <-->|EPICS| ioc["<b>IOCs</b><br/>One per kind of device.<br/>They name everything."]
   ioc <-->|MQTT| esp["<b>Things we built</b><br/>sensor pucks, switch arms"]
@@ -66,11 +69,14 @@ flowchart TB
 
 Everything else only knows the names. We could swap the TV for another brand by writing one new driver, and the web page, Discord, and Claude wouldn't need to change.
 
+The 3D printer is the best example we have. It came from a store and speaks its own language, so one IOC learned that language and gave everything a name, down to the filament in each tray (`HES:LR:PRINT1:TRAY1:MAT`). Once those names existed, Grafana could plot the nozzle temperature, the alarm bot could watch for the filament running out, and the gateway could read the trays before a print. We needed that last one! On an early print, two trays held the same kind of filament, the printer picked one by itself, and the part came out white. Now, if two trays match, Hestia makes you say which one.
+
 ## What isn't working yet
 
 - **The switch can't tell if the light is on.** The readback comes from the board after it moves the arm. If the arm missed, it would still say "on." The sensor puck in the same room measures light, so I'd like to try checking one against the other.
 - **No sensor controls anything yet.** Hestia only does what somebody asks for or schedules. The first feedback loop will probably be humidity, but the boards need their own limits first, so a crashed server can't leave something running.
 - **The fan drops offline.** It locks up when our driver reconnects too often. A version that opens one connection and keeps it is in progress.
+- **The filament doesn't count itself.** Claude can see how many grams a print should use, and it can change the count in Part-DB, but somebody has to ask. We haven't logged the spools yet either.
 - **The pucks don't have a case.** The board warms up and can throw the thermometer off by 1 to 3 °C, so the case has to keep them apart.
 - **The curtains and blinds** don't move. That part isn't written.
 

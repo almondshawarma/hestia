@@ -10,9 +10,9 @@ This is a **public, multi-contributor, portfolio** repo — write like it.
 
 Five layers: **field** (ESP32 nodes running ESPHome) → **field bus** (MQTT) → **control**
 (caproto **soft IOCs**, one per device class, serving PVs over **Channel Access**) → **services**
-(a `ca2influx` bridge → InfluxDB/Grafana on the Obelisk; alarms → Telegram) → **interface**
-(the Tkinter GUI, Grafana, an eventual `hestia` MCP domain). An **ESP32 cannot run an IOC** — it's
-the *device*; the IOC (a real computer) is its driver. The puck IOC (`ioc/puck_ioc.py`) has three
+(a `ca2influx` bridge → InfluxDB/Grafana on the Obelisk; alarms → Discord; the write gateway) →
+**interface** (the web dashboard, the Discord bot, the `hestia` MCP, Grafana, the Tkinter GUI).
+An **ESP32 cannot run an IOC** — it's the *device*; the IOC (a real computer) is its driver. The puck IOC (`ioc/puck_ioc.py`) has three
 interchangeable data sources: `--sim` (synthetic, no hardware), `--serial COMx|/dev/cu.*` (a
 USB-attached puck, offline), and default **MQTT** (the deployed path). Read `docs/ARCHITECTURE.md`.
 
@@ -122,8 +122,8 @@ How it runs day to day:
 - **PV namespace is the API.** `HES:<AREA>:<DEVICE><n>:<SIGNAL>`, **UPPERCASE**. Decide names via
   `docs/NAMING.md` before writing an IOC. Actuators use the `:VAL` (setpoint) / `:RBV` (readback)
   pair — never trust a command without the readback.
-- **One IOC per device class.** Keep IOCs about *devices*; authorization is EPICS access-security
-  (`.acf`), not IOC code.
+- **One IOC per device class.** Keep IOCs about *devices*; authorization is the write gateway's
+  (`gateway/access.py` + the private `bots/policy.yaml`), not IOC code.
 - **Secrets never enter git** (public repo). Pattern is example-in / real-out: commit
   `*.example.*`, keep the real `secrets.yaml` / `.env` gitignored. Read `docs/PRIVACY.md`. Never
   commit Wi-Fi/MQTT passwords, tokens, or IPs you wouldn't publish.

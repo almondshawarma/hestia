@@ -23,13 +23,13 @@ Channel Access is location-transparent, so the same GUI works against the deploy
 $env:EPICS_CA_ADDR_LIST = "<obelisk-CA-reachable-ip>"; python gui\hestia_gui.py
 ```
 
-(The Obelisk IOC currently binds loopback only; expose it over Tailscale via a CA gateway
-when you want remote access; remote users go through the web dashboard instead.)
+(This works from the house's own network. Anywhere else, use the web dashboard.)
 
 ## Notes / next
 
-- Read-only for now (the puck is all sensors), when actuators are ready (lights, curtains),
-  add `caput` controls, an entry + button that writes the `:VAL` setpoint.
+- Read-only: it watches the puck's sensors. If it ever gets controls, they go through the write
+  gateway (`../gateway/README.md`) like every other front-end, not a direct `caput`.
 - For the eventual apartment floor-plan "control room," graduate to **Phoebus** or **PyDM** (?), and
 this stays the quick dev/monitor panel.
-- caproto holds subscriptions/callbacks weakly, the GUI keeps strong refs in `self._subs`.
+- It polls reads instead of subscribing: caproto's threading-client monitors don't deliver on
+  Windows.
