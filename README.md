@@ -5,10 +5,10 @@
 My roommates and I are building our own sensors, switches, and lights, and they all speak [EPICS](https://epics-controls.org), the software that runs particle accelerators, light sources, and ITER. We wanted something better than a pile of vendor apps that each phone home to a different cloud. I also wanted to learn the control system we use at the Cyclotron Institute by running one myself, and an apartment seemed like a good size to start with!
 
 <p align="center">
-  <img src="docs/pictures/switch-flipper.gif" width="640" alt="Wireframe of a light switch plate with a small servo beside it. The servo turns an orange arm whose end loops around the switch, pushes it up, pushes it down, and stops in the middle.">
+  <img src="docs/pictures/switch-asks.gif" width="640" alt="Wireframe of a light switch plate with a small servo beside it and two lines underneath, one for what we asked for and one for what the board says. The first line steps to on. A dot travels up to the servo, its orange arm pushes the switch, and a light bulb comes on. The arm returns to the middle, a green dot travels back down, and the second line steps to on. Then the same thing happens for off.">
 </p>
 
-*We rent, so we can't rewire the light switches. This arm flips them for us, then moves back to the middle so you can still use your hand. The plate and arm are carjo3000's [Servo Switch Plate Mount](https://www.thingiverse.com/thing:1156995) (CC BY-NC), and the servo and switch are sketched in.*
+*We rent, so we can't rewire the light switches. This arm flips them for us, then moves back to the middle so you can still use your hand. The orange line is what we asked for, and the green one is what the board says once it's done. It's drawn from the CAD and runs at half speed. The plate and arm are carjo3000's [Servo Switch Plate Mount](https://www.thingiverse.com/thing:1156995) (CC BY-NC), and the servo and switch are sketched in.*
 
 ## What it does
 
@@ -75,7 +75,7 @@ The 3D printer is the best example we have. It came from a store and speaks its 
 
 - **The switch can't tell if the light is on.** The readback comes from the board after it moves the arm. If the arm missed, it would still say "on." The sensor puck in the same room measures light, so I'd like to try checking one against the other.
 - **No sensor controls anything yet.** Hestia only does what somebody asks for or schedules. The first feedback loop will probably be humidity, but the boards need their own limits first, so a crashed server can't leave something running.
-- **The fan drops offline.** It locks up when our driver reconnects too often. A version that opens one connection and keeps it is in progress.
+- **The fan drops offline.** It locks up when our driver reconnects too often. A version that opens one connection and keeps it went in on December 29, and we haven't proven it on the real fan yet.
 - **The filament doesn't count itself.** Claude can see how many grams a print should use, and it can change the count in Part-DB, but somebody has to ask. We haven't logged the spools yet either.
 - **The pucks don't have a case.** The board warms up and can throw the thermometer off by 1 to 3 °C, so the case has to keep them apart.
 - **The curtains and blinds** don't move. That part isn't written.
